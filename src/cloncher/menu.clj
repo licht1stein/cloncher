@@ -7,6 +7,7 @@
             [clojure.edn :as edn]
             [cloncher.clipboard :as clipboard]
             [cloncher.config :as config]
+            [cloncher.files :as files]
             [cloncher.json :as json]
             [cloncher.search :as search]
             [cloncher.key-overlay :as key-overlay]
@@ -1378,8 +1379,15 @@
               [:action :alt-action]))))
 
 (defn- compile-configuration [text]
-  (let [{:keys [menus tailnets scratchpad clipboard-history] :or {tailnets [] clipboard-history false}}
-        (config/read-config text)]
+  (let [{:keys [menus tailnets scratchpad clipboard-history] :or {tailnets [] clipboard-history false} :as config}
+        (config/read-config text)
+        file-search (get config :file-search {})
+        _ (when-not (map? file-search)
+            (throw (ex-info "Expected :file-search to be a map" {})))
+        {:keys [hidden-folders exclude] :as file-search} (merge files/default-settings file-search)]
+    (when-not (and (boolean? hidden-folders) (vector? exclude)
+                   (every? #(and (string? %) (not (str/blank? %))) exclude))
+      (throw (ex-info "Expected :file-search to hold :hidden-folders true or false and an :exclude vector of fd globs" {})))
     (when-not (and (map? menus) (contains? menus :main))
       (throw (ex-info "Expected a :menus map containing :main" {})))
     (when-not (and (vector? tailnets)
@@ -1400,6 +1408,7 @@
                                 [key (update menu :items #(mapv (partial compile-item menus key) %))])) menus)
           root-items (search/index-rows (remove :provider (get-in menus [:main :items])))]
       {:menus menus :tailnets tailnets :scratchpad scratchpad :clipboard-history clipboard-history
+       :file-search file-search
        :root-items root-items :revision (str (hash text))})))
 
 (def ^:private defaults (delay (compile-configuration config/default-text)))

@@ -3,6 +3,13 @@
  ;; :scratchpad "~/org/scratchpad.org"
  ;; The daemon records every clipboard change into an encrypted history when this is true.
  :clipboard-history false
+ ;; File search (/) indexes your home folder. Build output, dependency and cache
+ ;; folders such as node_modules, .venv and target are always left out.
+ ;; :hidden-folders true also indexes hidden folders such as ~/.config; project
+ ;; file search always includes them. :exclude adds fd globs: a trailing slash
+ ;; matches folders only, a leading slash anchors to your home folder.
+ :file-search {:hidden-folders false
+               :exclude []}
  :menus
  {:main {:prompt "Menu"
           :items [{:label "Apps" :icon "󰀻" :action {:menu :apps} :root-only? true}

@@ -1,4 +1,5 @@
 # Cloncher
+
 It's a **Clo**jure lau**ncher**, but also it's a **C**launcher.
 
 A keyboard-first Linux launcher for apps, files, and desktop actions. Built with [Jolt](https://github.com/jolt-lang/jolt) and [CUI](https://github.com/yappologistic/CUI).
@@ -82,11 +83,11 @@ Set it to `false` to stop recording. The daemon starts or stops monitoring when 
 
 Press Mod+V, or open **Insert › Clipboard history**. The history is a searchable list, saved entries first, then newest first. The selected entry shows on the right as wrapped text or as the image.
 
-| Key | What it does |
-| --- | --- |
-| Enter | Make the entry the clipboard again and paste it into the window you came from |
-| Ctrl+S | Save or unsave. Saved entries stay at the top and never age out |
-| Ctrl+D | Delete the entry |
+| Key        | What it does                                                                                           |
+| ---------- | ------------------------------------------------------------------------------------------------------ |
+| Enter      | Make the entry the clipboard again and paste it into the window you came from                          |
+| Ctrl+S     | Save or unsave. Saved entries stay at the top and never age out                                        |
+| Ctrl+D     | Delete the entry                                                                                       |
 | Ctrl+Enter | All options: paste, copy without pasting, save, delete, export to Downloads, clear the unsaved history |
 
 Pasting uses `wtype`: Ctrl+Shift+V in terminals, Shift+Insert in Emacs, and Ctrl+V elsewhere. The history keeps 200 unsaved entries, text up to 1 MiB and images up to 16 MiB. The encryption key lives in the Secret Service and is created on first use, so the keyring has to be unlocked. Cloncher needs `wl-clipboard`, `secret-tool`, and libsodium. The first time it opens the history, it imports what Noctalia's clipboard history had recorded, and Noctalia's pinned entries arrive saved.
@@ -111,6 +112,14 @@ Type `/` to start with recent files. Narrow the list by typing, preview the sele
 
 [![File search demo finding a cover image, previewing it, and opening the file action menu](docs/media/files.gif)](docs/media/files.mp4)
 
+The index covers your home folder. It always skips build output, dependencies, caches, and version-control data, such as `node_modules`, `.venv`, `target`, and `.git`. It also skips hidden folders like `~/.config` unless you turn them on; a project's own file search still includes them. Both settings live under a top-level `:file-search` key:
+
+```clojure
+{:file-search {:hidden-folders false
+               ;; fd globs: a trailing slash matches folders only, a leading slash anchors to ~.
+               :exclude ["/Mail/" "drive_c/"]}}
+```
+
 ### Run a command or pick one from history
 
 Type `>` followed by a command, then choose whether to run it in Kitty or in the background. Type `>>` to search your shell history and rerun a command in Kitty. When the saved working directory still exists, Cloncher opens the terminal there. Press Tab on a history entry to edit the command before running it.
@@ -119,16 +128,16 @@ Type `>` followed by a command, then choose whether to run it in Kitty or in the
 
 ## A few good keys to know
 
-| Key | What it does |
-| --- | --- |
-| Type at the root | Search apps and actions across searchable submenus. Menu actions come first, with a divider above the apps. [Watch the menu demo](docs/media/navigation.mp4). |
-| `;` then a row label | Jump to the labeled result. You can also hold Alt and type the label. |
-| `/` · `@` · `=` | Open Files, Projects, or calculator history from the root. |
-| `>` | Enter a command and choose Kitty or background execution. |
-| `>>` · `>>>` | Search shell history and rerun a command in Kitty or the background, respectively. |
-| `(` | Start a restricted desktop Lisp expression for actions such as finding and focusing a window. |
-| Ctrl+Enter | Run the selected row's alternate action, where one is defined. |
-| Backspace on an empty query · Esc | Go back from a nested view. Esc closes the root. |
+| Key                               | What it does                                                                                                                                                  |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Type at the root                  | Search apps and actions across searchable submenus. Menu actions come first, with a divider above the apps. [Watch the menu demo](docs/media/navigation.mp4). |
+| `;` then a row label              | Jump to the labeled result. You can also hold Alt and type the label.                                                                                         |
+| `/` · `@` · `=`                   | Open Files, Projects, or calculator history from the root.                                                                                                    |
+| `>`                               | Enter a command and choose Kitty or background execution.                                                                                                     |
+| `>>` · `>>>`                      | Search shell history and rerun a command in Kitty or the background, respectively.                                                                            |
+| `(`                               | Start a restricted desktop Lisp expression for actions such as finding and focusing a window.                                                                 |
+| Ctrl+Enter                        | Run the selected row's alternate action, where one is defined.                                                                                                |
+| Backspace on an empty query · Esc | Go back from a nested view. Esc closes the root.                                                                                                              |
 
 Apps come from XDG desktop entries. Opening the main menu or Apps uses cached results while Cloncher checks for new, removed, or edited entries in the background. It rebuilds the catalog if entries changed or if the cache is at least 60 seconds old.
 

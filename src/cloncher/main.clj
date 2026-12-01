@@ -174,6 +174,7 @@
   (let [{:keys [kind root]} view
         root? (= kind :root)
         files? (= kind :files)
+        file-search (when files? (:file-search (menu/configuration)))
         lisp? (and root? (lisp/query? query))
         command (when root? (command-options query))
         calc? (and root? (or (str/starts-with? (str/trim query) "=")
@@ -184,8 +185,8 @@
                              (catch Exception error {:error (ex-message error)})))
        :exclusive? true}
       (= :projects kind) {:pinned (into [] (keep identity) [(sources/direct-add-row query)])}
-      files? {:rows (if (str/blank? query) (or (files/cached-recent root) []) [])
-              :pending (frame-job #(try {:rows (files/rows root query)}
+      files? {:rows (if (str/blank? query) (or (files/cached-recent root file-search) []) [])
+              :pending (frame-job #(try {:rows (files/rows root query file-search)}
                                      (catch Exception error {:error (ex-message error)})))}
       lisp? {:pending (frame-job #(hash-map :pinned (lisp/rows query))) :exclusive? true}
       (:history? command)
@@ -900,7 +901,7 @@
                                                      ;; Labels the live rows, so even the first open keeps them.
                                                      (build-view {:kind :root})))
                                            (future (sources/apps))
-                                           (future (files/prime!)))))
+                                           (future (files/prime! (:file-search configuration))))))
                         0)))
       (let [lines (when (= :dmenu mode) (stdio-lines))
             remote (when-not (or (:screenshot request) (System/getenv "LAUNCHER_STANDALONE"))

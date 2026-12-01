@@ -82,6 +82,40 @@
     (is (= ["Code/.config/bindings.edn"] (files/rank index ".conf bindings" true)))
     (is (= ["Downloads/binding.clj" "Code/lib/bindings.clj"] (files/rank index "binding.clj" true)))))
 
+(deftest file-index-shares-directories
+  (let [index (files/parse-snapshot
+                (str "5\tREADME.md\u0000"
+                     "4\tCode/Lib/Bindings.clj\u0000"
+                     "3\tCode/Lib/core.clj\u0000"
+                     "2\t.zshrc\u0000"
+                     "1\tCode/.github/ci.yml"))]
+    (is (= 5 (:count index)))
+    (is (= 3 (alength (:dirs index))) "one entry per directory, the root included")
+    (is (= ["README.md" "Code/Lib/Bindings.clj" "Code/Lib/core.clj"] (files/rank index "" true)))
+    (is (= ["Code/Lib/Bindings.clj"] (files/rank index "libbind" true)) "a match may cross the slash")
+    (is (= ["Code/Lib/Bindings.clj" "Code/Lib/core.clj"] (files/rank index "code/lib" true)))
+    (is (= [".zshrc"] (files/rank index ".zsh" true)))
+    (is (= ["Code/.github/ci.yml"] (files/rank index ".github ci" true)))))
+
+(deftest file-search-settings-shape-the-home-index
+  (let [home (fs/create-temp-dir {:prefix "cloncher-home-"})
+        touch! (fn [path] (fs/create-dirs (fs/parent (fs/path home path))) (spit (str (fs/path home path)) "x"))]
+    (try
+      (run! touch! ["notes/plan.txt" ".config/app/plan.toml" ".planrc"
+                    "proj/node_modules/pkg/plan.js" "proj/build/plan.o" "Mail/cur/plan"])
+      (binding [process/*environment* {"HOME" (str home) "PATH" (System/getenv "PATH")
+                                       "XDG_CACHE_HOME" (str (fs/path home "cache"))}]
+        (let [found (fn [root query settings]
+                      (set (map #(str (fs/relativize home (:file %))) (files/rows root query settings))))]
+          (is (= #{"notes/plan.txt" "Mail/cur/plan"} (found nil "plan" nil)))
+          (is (= #{".planrc"} (found nil ".plan" nil)) "hidden files at the top stay")
+          (is (= #{} (found nil ".config plan" nil)))
+          (is (= #{"notes/plan.txt"} (found nil "plan" {:exclude ["/Mail/"]})))
+          (is (= #{".config/app/plan.toml"} (found nil ".config plan" {:hidden-folders true})))
+          (is (= #{".config/app/plan.toml"} (found (str home) ".config plan" nil))
+              "project file search keeps hidden folders")))
+      (finally (fs/delete-tree home)))))
+
 (deftest app-catalog-picks-up-installs-before-expiry
   (let [directory (fs/create-temp-dir {:prefix "cloncher-apps-"})
         apps (fs/create-dirs (fs/path directory "applications"))
