@@ -9,6 +9,7 @@
             [cloncher.config :as config]
             [cloncher.files :as files]
             [cloncher.json :as json]
+            [cloncher.lists :as lists]
             [cloncher.search :as search]
             [cloncher.key-overlay :as key-overlay]
             [cloncher.note :as note]
@@ -1182,16 +1183,12 @@
           (section @sources @dsource "input" "microphone" "noctalia msg mic-mute" "󰍬" "󰍭")
           [{:icon "󰒓" :label "Open sound settings" :action "pavucontrol"}]))))
 
-(defn get-power-profile-items []
-  (let [current (try (str/trim (:out (p/sh {:continue true} "powerprofilesctl" "get")))
-                     (catch Exception _ nil))]
-    (mapv (fn [[profile icon label]]
-            {:icon icon :label label
-             :subtitle (when (= profile current) "current")
-             :action (str "powerprofilesctl set " profile)})
-          [["performance" "󰓅" "Performance"]
-           ["balanced" "󰾅" "Balanced"]
-           ["power-saver" "󰾆" "Power saver"]])))
+(declare list-rows bundled-list)
+
+(defn get-power-profile-items
+  "The bundled `:power-profiles` list, for configs that still name the provider."
+  []
+  (list-rows (bundled-list :power-profiles)))
 
 (def ^:private cast-path (str sources/dotfiles "/bin/menu/cast.clj"))
 (def ^:private sync-status-path (str sources/dotfiles "/bin/menu/sync_status.clj"))
@@ -1352,7 +1349,7 @@
                     #(run-terminal! value))
         nil))))
 
-(defn- compile-item [menus menu item]
+(defn- compile-item [menus lists menu item]
   (let [invalid #(throw (ex-info (str "Invalid " % " in menu " menu) {:menu menu :item item}))]
     (cond
       (not (map? item)) (invalid "item")
@@ -1360,6 +1357,10 @@
       (if (and (= 1 (count item)) (contains? providers (:provider item)))
         item
         (invalid "provider"))
+      (contains? item :list)
+      (if (and (= 1 (count item)) (contains? lists (:list item)))
+        item
+        (invalid "list"))
       (or (not (string? (:label item))) (str/blank? (:label item))) (invalid "label")
       (not (every? string? (vals (select-keys item [:icon :subtitle :hint :alt-hint :search :shortcut :progress]))))
       (invalid "text field")
@@ -1401,13 +1402,20 @@
       (throw (ex-info "Expected :scratchpad to be the path of an Org file" {})))
     (when-not (boolean? clipboard-history)
       (throw (ex-info "Expected :clipboard-history to be true or false" {})))
-    (let [menus (into {} (map (fn [[key menu]]
+    (when-not (map? (get config :lists {}))
+      (throw (ex-info "Expected :lists to be a map of list name to list" {})))
+    (let [lists (into {} (map (fn [[key spec]]
+                                (when-not (and (keyword? key) (nil? (namespace key)))
+                                  (throw (ex-info (str "Invalid list name " key) {:list key})))
+                                [key (lists/compile-list key spec)]))
+                      (:lists config))
+          menus (into {} (map (fn [[key menu]]
                                 (when-not (and (keyword? key) (nil? (namespace key))
                                                (map? menu) (string? (:prompt menu)) (vector? (:items menu)))
                                   (throw (ex-info (str "Invalid menu " key) {:menu key})))
-                                [key (update menu :items #(mapv (partial compile-item menus key) %))])) menus)
-          root-items (search/index-rows (remove :provider (get-in menus [:main :items])))]
-      {:menus menus :tailnets tailnets :scratchpad scratchpad :clipboard-history clipboard-history
+                                [key (update menu :items #(mapv (partial compile-item menus lists key) %))])) menus)
+          root-items (search/index-rows (remove #(or (:provider %) (:list %)) (get-in menus [:main :items])))]
+      {:menus menus :lists lists :tailnets tailnets :scratchpad scratchpad :clipboard-history clipboard-history
        :file-search file-search
        :root-items root-items :revision (str (hash text))})))
 
@@ -1448,7 +1456,13 @@
   (if (inline-menu? key) key (get-in (configuration) [:menus key])))
 
 (defn static-items [key]
-  (into [] (remove #(or (:provider %) (:root-only? %))) (:items (definition key))))
+  (into [] (remove #(or (:provider %) (:list %) (:root-only? %))) (:items (definition key))))
+
+(defn- list-rows [spec]
+  (lists/rows spec {:terminal run-terminal! :prompt prompt-input}))
+
+(defn- bundled-list [key]
+  (get-in @defaults [:lists key]))
 
 (defn get-menu-items
   "Expand configured providers in place among static items."
@@ -1456,12 +1470,17 @@
   ([menu-key root?]
    (into [] (comp (remove #(and (not root?) (:root-only? %)))
                  (mapcat (fn [item]
-                           (if-let [provider (get providers (:provider item))]
-                             (try (provider)
+                           (cond
+                             (contains? providers (:provider item))
+                             (try ((get providers (:provider item)))
                                   (catch Exception error
                                     (when debug? (println "Provider" (:provider item) (ex-message error)))
                                     []))
-                             [item]))))
+                             (:list item)
+                             (if-let [spec (get-in (configuration) [:lists (:list item)])]
+                               (list-rows spec)
+                               [])
+                             :else [item]))))
          (:items (definition menu-key)))))
 
 (defn safe-menu-items

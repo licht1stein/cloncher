@@ -1,11 +1,13 @@
 (ns cloncher.parity-test
   (:require [babashka.fs :as fs]
-            [clojure.test :refer [deftest is run-tests]]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is run-tests testing]]
             [cloncher.commands :as commands]
             [cloncher.config :as config]
             [cloncher.edit :as edit]
             [cloncher.files :as files]
             [cloncher.lisp :as lisp]
+            [cloncher.lists :as lists]
             [cloncher.machine :as machine]
             [cloncher.main :as app]
             [cloncher.menu :as menu]
@@ -96,6 +98,100 @@
     (is (= ["Code/Lib/Bindings.clj" "Code/Lib/core.clj"] (files/rank index "code/lib" true)))
     (is (= [".zshrc"] (files/rank index ".zsh" true)))
     (is (= ["Code/.github/ci.yml"] (files/rank index ".github ci" true)))))
+
+(defn- thrown-message [f]
+  (try (f) nil (catch Exception error (ex-message error))))
+
+(deftest list-config-is-checked-when-loaded
+  (let [compile #(thrown-message (fn [] (lists/compile-list :sample %)))]
+    (is (re-find #"exactly one of :items" (compile {})))
+    (is (re-find #"exactly one of :items" (compile {:items [] :list {:exec ["true"]}})))
+    (is (re-find #"item without an :id" (compile {:items [{:label "No id"}]})))
+    (is (re-find #":list needs :exec" (compile {:list {:exec "ls"}})))
+    (is (re-find #"must be :edn or :lines" (compile {:list {:exec ["ls"] :format :json}})))
+    (is (re-find #"uses :input without :ask" (compile {:items [] :actions {:go {:exec ["echo" :input]}}})))
+    (is (re-find #":run must be one of" (compile {:items [] :actions {:go {:exec ["true"] :run :later}}})))
+    (is (re-find #":enter must name an action" (compile {:items [] :enter :missing})))
+    (is (nil? (compile {:items [{:id "a"}] :actions {:go {:exec ["echo" :id]}} :enter :go}))))
+  (is (re-find #"Invalid list in menu :main"
+               (thrown-message #(#'menu/compile-configuration
+                                 "{:menus {:main {:prompt \"Main\" :items [{:list :missing}]}}}")))))
+
+(deftest list-output-formats
+  (is (= [{:id "msg" :label "msg"} {:id "work" :label "work"}]
+         (lists/read-items :ws {:format :lines} "msg\n\nwork\nmsg\n")))
+  (is (= [{:id "msg" :label "msg" :open? true}]
+         (lists/read-items :ws {:format :edn :path [:data] :rename {:name :id}}
+                           "{:out nil :data [{:name \"msg\" :open? true}]}")))
+  (is (= {"balanced" {:subtitle "current"}}
+         (lists/read-status :pp {:format :lines :mark {:subtitle "current"}} "balanced\n")))
+  (is (= {"a" {:subtitle "up"} "7" {:warn true}}
+         (lists/read-status :s {:format :edn} "{:a {:subtitle \"up\"} 7 {:warn true}}")))
+  (is (= {"a" {:id "a" :subtitle "up"}}
+         (lists/read-status :s {:format :edn} "[{:id \"a\" :subtitle \"up\"}]")))
+  (is (re-find #"EDN vector" (thrown-message #(lists/read-items :s {:format :edn} "{:a 1}")))))
+
+(deftest list-actions-fill-in-item-fields
+  (binding [process/*environment* {"HOME" "/home/me"}]
+    (is (= ["open" "msg" "5" "name" "/home/me/x" "typed"]
+           (lists/argv ["open" :id :count :kind "~/x" :input]
+                       {:id "msg" :count 5 :kind :name} "typed")))
+    (is (re-find #"has no :dir" (thrown-message #(lists/argv ["cd" :dir] {:id "msg"} nil))))))
+
+(defn- script! [directory name body]
+  (let [file (fs/path directory name)]
+    (spit (str file) (str "#!/bin/sh\n" body "\n"))
+    (fs/set-posix-file-permissions file "rwx------")
+    (str file)))
+
+(deftest list-rows-run-commands
+  (let [directory (fs/create-temp-dir {:prefix "cloncher-lists-"})
+        log (str (fs/path directory "log"))]
+    (try
+      ;; Commands resolve on the JVM's own PATH, so fakes are named by absolute
+      ;; path: a bare name would reach the real tool and change this machine.
+      (binding [process/*environment* {"PATH" (System/getenv "PATH") "HOME" (str directory)}]
+        (testing "the bundled power profiles"
+          (let [fake (script! directory "powerprofilesctl"
+                              (str "case \"$1\" in get) echo balanced;; set) echo \"$2\" > " log ";; esac"))
+                configuration (-> (menu/configuration)
+                                  (update-in [:lists :power-profiles :status :exec] assoc 0 fake)
+                                  (update-in [:lists :power-profiles :actions :switch :exec] assoc 0 fake))
+                rows (binding [menu/*configuration* configuration] (menu/get-menu-items :power-profile))
+                by-label (into {} (map (juxt :label identity)) rows)]
+            (is (= ["Performance" "Balanced" "Power saver"] (mapv :label rows)))
+            (is (= "current" (:subtitle (by-label "Balanced"))))
+            (is (nil? (:subtitle (by-label "Performance"))))
+            (is (= "switch" (:hint (by-label "Performance"))))
+            (is (= "list:power-profiles:performance" (:row-id (by-label "Performance"))))
+            ((:action (by-label "Performance")))
+            (is (= "performance\n" (slurp log)))
+            (is (= (mapv :label rows)
+                   (mapv :label (with-redefs [lists/rows (fn [spec _] (:items spec))]
+                                  (menu/get-power-profile-items))))
+                "the old provider name shows the bundled list")))
+        (testing "a :list command runs once until its ttl passes"
+          (let [spaces (script! directory "spaces" (str "echo run >> " log "-spaces; printf 'msg\\nwork\\n'"))
+                spec (lists/compile-list :spaces {:list {:exec [spaces] :format :lines}
+                                                  :actions {:open {:exec ["true"]} :save {:exec ["true"]}}
+                                                  :alt :save})
+                rows (lists/rows spec {})]
+            (is (= ["msg" "work"] (mapv :label (lists/rows spec {}))))
+            (is (= 1 (count (str/split-lines (slurp (str log "-spaces"))))))
+            (is (= "actions" (:hint (first rows))) "several actions and no :enter open the action list")
+            (is (= ["Open" "Save"] (mapv :label (:items (:action (first rows))))))
+            (is (= "save" (:alt-hint (first rows))))))
+        (testing "failures become warning rows"
+          (let [spec (lists/compile-list :broken {:list {:exec ["sh" "-c" "echo nope >&2; exit 3"]}})
+                [row] (lists/rows spec {})]
+            (is (:warn row))
+            (is (= "nope" (:subtitle row))))
+          (let [spec (lists/compile-list :half {:items [{:id "a"}]
+                                                :status {:exec ["sh" "-c" "exit 4"]}})
+                rows (lists/rows spec {})]
+            (is (= ["a" "half: status failed"] (mapv :label rows)))
+            (is (= "sh exited with 4" (:subtitle (second rows)))))))
+      (finally (fs/delete-tree directory)))))
 
 (deftest file-search-settings-shape-the-home-index
   (let [home (fs/create-temp-dir {:prefix "cloncher-home-"})

@@ -214,6 +214,30 @@ A menu is an ordered list of static rows and live providers. Here is a complete 
 
 Use `:exec` with an argument vector for commands, `:shell` for shell syntax, or `:terminal` for a command that needs a terminal. Set `:search` to add aliases, `:shortcut` to pin a row label, or `:searchable? false` on a submenu to keep its contents out of parent searches.
 
+### Lists: menus from commands
+
+A list turns commands into a menu without writing Clojure. You describe the items and the actions as data; Cloncher draws the rows, caches them, runs the actions, and reports failures. Define lists under a top-level `:lists` key and place one in a menu with `{:list :name}`. The bundled power profiles are a list:
+
+```clojure
+{:lists
+ {:power-profiles
+  {:items [{:id "performance" :label "Performance" :icon "󰓅"}
+           {:id "balanced" :label "Balanced" :icon "󰾅"}
+           {:id "power-saver" :label "Power saver" :icon "󰾆"}]
+   :status {:exec ["powerprofilesctl" "get"] :format :lines :mark {:subtitle "current"}}
+   :actions {:switch {:label "Switch" :exec ["powerprofilesctl" "set" :id]}}}}
+ :menus {:power-profile {:prompt "Power profile" :items [{:list :power-profiles}]}}}
+```
+
+- **Items** are fixed under `:items`, or printed by a `:list` command as an EDN vector of maps. Each item needs an `:id`. It can also set `:label`, `:subtitle`, `:icon`, `:search`, `:state`, and `:warn`, plus any field an action needs. With `:format :lines`, each output line is one item's id and label. Command output is cached for `:ttl` seconds (60 by default); a stale list shows at once and refreshes in the background.
+- **`:status`** runs on every open, with a 2-second timeout by default. It prints a map of item id to fields, which are merged over the items. With `:format :lines`, it prints ids, and each one gets the `:mark` fields.
+- **`:path` and `:rename`** adapt another tool's EDN without changing it: `{:exec ["my" "niri" "ws" "list" "--out" "edn"] :path [:data] :rename {:name :id}}`.
+- **`:item`** holds defaults merged into every row, such as a shared `:icon`.
+- **Actions** run `:exec` as an argument vector, never through a shell. Keywords in it become the selected item's fields. `:ask "Prompt"` asks for text first, which `:input` then refers to. `:run` is `:wait` (the default), `:background`, or `:terminal`. `:notify` is `:errors` (the default), `:output`, or `:never`. `:then :refresh` reruns the list instead of closing the launcher.
+- **Keys:** Enter runs `:enter`, and Ctrl+Enter runs `:alt`. Either can also be `:actions`, which opens the item's action list. An item with one action runs it on Enter; with several and no `:enter`, Enter opens the list. An item can limit its actions with `:actions [:open]`.
+
+A failing or slow command becomes a warning row with its error and never takes the menu down. Lists are checked when the config loads.
+
 To configure Tailscale switching, add a top-level `:tailnets` vector to your local config. Each entry has string fields `:label` (menu name), `:tailnet` (name reported by `tailscale status --json`), and `:account` (argument accepted by `tailscale switch`).
 
 ## Develop in the open window

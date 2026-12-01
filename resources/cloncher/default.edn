@@ -10,6 +10,19 @@
  ;; matches folders only, a leading slash anchors to your home folder.
  :file-search {:hidden-folders false
                :exclude []}
+ ;; Lists turn commands into menus. Items are fixed under :items, or printed by a
+ ;; :list command as an EDN vector of maps with :id (:format :lines reads one id
+ ;; per line). A :status command runs on every open; its {id fields} map, or
+ ;; with :format :lines the ids it prints, which get :mark, is merged over the
+ ;; items. An action's :exec is argv, never a shell: keywords become the item's
+ ;; fields. Put a list in a menu with {:list :name}.
+ :lists
+ {:power-profiles
+  {:items [{:id "performance" :label "Performance" :icon "󰓅"}
+           {:id "balanced" :label "Balanced" :icon "󰾅"}
+           {:id "power-saver" :label "Power saver" :icon "󰾆"}]
+   :status {:exec ["powerprofilesctl" "get"] :format :lines :mark {:subtitle "current"}}
+   :actions {:switch {:label "Switch" :exec ["powerprofilesctl" "set" :id]}}}}
  :menus
  {:main {:prompt "Menu"
           :items [{:label "Apps" :icon "󰀻" :action {:menu :apps} :root-only? true}
@@ -118,7 +131,7 @@
            :items [{:provider :sound/devices}]}
 
    :power-profile {:prompt "Power profile"
-                   :items [{:provider :power/profiles}]}
+                   :items [{:list :power-profiles}]}
 
    :claude {:prompt "Claude accounts"
             :items [{:provider :claude/accounts}]}
