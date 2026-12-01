@@ -1273,7 +1273,7 @@
                  {:icon "󰔟" :label (str "Transcribing " (fs/file-name file)
                                              (when (number? progress) (str " · " progress "%")))
                   :subtitle (str "local · " language (when phase (str " · " phase))) :hint "open recording folder"
-                  :action (fn [] (p/sh "xdg-open" (str (fs/parent file))))})
+                  :action (fn [] (apply p/sh (p/scoped "xdg-open" ["xdg-open" (str (fs/parent file))])))})
                (:transcriptions @recording))
           @timers)
          (remove nil?)
@@ -1322,6 +1322,14 @@
                         (when title ["--title" title])
                         argv))))
 
+(defn- shell-id
+  "App id for a shell command's scope: the first word's file name."
+  [command]
+  (some-> (re-find #"\S+" command) fs/file-name str))
+
+(defn- run-shell! [command]
+  (apply p/sh (p/scoped (shell-id command) ["sh" "-c" command])))
+
 (defn- argv? [value]
   (and (vector? value) (seq value) (every? string? value) (not (str/blank? (first value)))))
 
@@ -1331,8 +1339,8 @@
       (case type
         :menu (when (contains? menus value) value)
         :call (get built-in-actions value)
-        :exec (when (argv? value) #(apply p/sh (command-args value)))
-        :shell (when (and (string? value) (not (str/blank? value))) #(p/sh "sh" "-c" value))
+        :exec (when (argv? value) #(apply p/sh (p/scoped nil (command-args value))))
+        :shell (when (and (string? value) (not (str/blank? value))) #(run-shell! value))
         :terminal (when (and (map? value)
                              (not= (contains? value :exec) (contains? value :shell))
                              (if (contains? value :exec)
@@ -1541,7 +1549,7 @@
           (execute-action (:action item))
           (when (:refresh item) (recur)))))
 
-    (string? action) (p/sh "sh" "-c" action)
+    (string? action) (run-shell! action)
     (vector? action) (run! execute-action action)
     (fn? action) (action)
     :else (println "Unknown action:" action)))

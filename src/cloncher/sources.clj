@@ -19,6 +19,11 @@
 (defn- run! [& argv]
   (apply p/shell {:out :discard :err :inherit} argv))
 
+(defn- launch!
+  "Run a program that may outlive this request in its own systemd scope, not the daemon's."
+  [app-id & argv]
+  (apply run! (p/scoped app-id argv)))
+
 (defn- desktop-entry [path]
   (let [lines (->> (str/split-lines (slurp (str path)))
                    (drop-while #(not= "[Desktop Entry]" (str/trim %)))
@@ -42,7 +47,7 @@
        :row-id (str "app:" desktop) :app? true
        :search (str/join " " (keep entry ["Exec" "GenericName" "Comment" "Keywords"]))
        :app-icon (resolve-icon (entry "Icon"))
-       :action #(run! "gio" "launch" (str path))})))
+       :action #(launch! (str/replace desktop #"\.desktop$" "") "gio" "launch" (str path))})))
 
 (defn- app-entry-paths []
   (->> (icons/data-dirs)
@@ -100,7 +105,7 @@
   (let [{:keys [out]} (p/sh {:continue true} "file" "--brief" "--mime-type" "--" path)]
     (if (re-find #"^(?:text/|application/(?:json|xml|x-empty)|inode/x-empty)" out)
       (run! "emacsclient" "--no-wait" "--reuse-frame" "--alternate-editor=false" "--" path)
-      (run! "xdg-open" path))))
+      (launch! "xdg-open" "xdg-open" path))))
 
 (defn copy! [text]
   @(p/process {:in text :out :discard :err :discard} "wl-copy"))
@@ -113,7 +118,7 @@
            {:label "Copy path" :icon "󰆏" :shortcut "c" :action #(copy! path)}]
     (re-find #"(?i)\.(m4a|mp3|mp4|mkv|mov|webm|wav|flac|ogg|opus|aac|avi)$" path)
     (conj {:label "Transcribe" :icon "󰍬"
-           :action #(run! (str dotfiles "/bin/menu/wf_recorder.clj") "transcribe" "--file" path)})))
+           :action #(launch! "wf_recorder" (str dotfiles "/bin/menu/wf_recorder.clj") "transcribe" "--file" path)})))
 
 (defn- project-file []
   (or (p/getenv "LAUNCHER_PROJECTS_FILE") (str (p/getenv "HOME") "/.emacs.d/projects")))
@@ -269,8 +274,8 @@
            {:label "Dired" :shortcut "d" :icon "󰉋" :action #(project-elisp path "(dired default-directory)")}
            {:label "Magit" :shortcut "v" :icon "󰉋" :action #(project-elisp path "(require 'magit) (magit-status default-directory)")}
            {:label "Create GitHub agent token" :shortcut "a" :icon "󰊤"
-            :action #(run! (str dotfiles "/bin/menu/github_token.clj") path)}
-           {:label "Terminal" :shortcut "t" :icon "󰉋" :action #(run! "kitty" "--directory" path)}
+            :action #(launch! "github_token" (str dotfiles "/bin/menu/github_token.clj") path)}
+           {:label "Terminal" :shortcut "t" :icon "󰉋" :action #(launch! "kitty" "kitty" "--directory" path)}
            {:label "Grep in Emacs" :shortcut "g" :icon "󰉋"
             :action #(project-elisp path "(call-interactively #'project-find-regexp)")}
            {:label (if pinned? "Unpin project" "Pin project") :shortcut "p" :icon "󰉋"
