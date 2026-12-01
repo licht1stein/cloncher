@@ -231,7 +231,8 @@ A list turns commands into a menu without writing Clojure. You describe the item
 
 - **Items** are fixed under `:items`, or printed by a `:list` command as an EDN vector of maps. Each item needs an `:id`. It can also set `:label`, `:subtitle`, `:icon`, `:search`, `:state`, and `:warn`, plus any field an action needs. With `:format :lines`, each output line is one item's id and label. Command output is cached for `:ttl` seconds (60 by default); a stale list shows at once and refreshes in the background.
 - **`:status`** runs on every open, with a 2-second timeout by default. It prints a map of item id to fields, which are merged over the items. With `:format :lines`, it prints ids, and each one gets the `:mark` fields.
-- **`:path` and `:rename`** adapt another tool's EDN without changing it: `{:exec ["my" "niri" "ws" "list" "--out" "edn"] :path [:data] :rename {:name :id}}`.
+- **`:path` and `:rename`** adapt another tool's EDN without changing it: `{:exec ["my" "niri" "ws" "list" "--out" "edn"] :path [:data] :rename {:title :label}}`.
+- **Search** covers a row's label and `:search`, and also its `:id` when that differs from the label, so a row titled "Messaging" is also found by typing `msg`.
 - **`:item`** holds defaults merged into every row, such as a shared `:icon`.
 - **Actions** run `:exec` as an argument vector, never through a shell. Keywords in it become the selected item's fields. `:ask "Prompt"` asks for text first, which `:input` then refers to. `:run` is `:wait` (the default), `:background`, or `:terminal`. `:notify` is `:errors` (the default), `:output`, or `:never`. `:then :refresh` reruns the list instead of closing the launcher.
 - **Keys:** Enter runs `:enter`, and Ctrl+Enter runs `:alt`. Either can also be `:actions`, which opens the item's action list. An item with one action runs it on Enter; with several and no `:enter`, Enter opens the list. An item can limit its actions with `:actions [:open]`.

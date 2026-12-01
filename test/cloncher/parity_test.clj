@@ -181,6 +181,14 @@
             (is (= "actions" (:hint (first rows))) "several actions and no :enter open the action list")
             (is (= ["Open" "Save"] (mapv :label (:items (:action (first rows))))))
             (is (= "save" (:alt-hint (first rows))))))
+        (testing "rows are found by id as well as label"
+          (let [spec (lists/compile-list :ws {:items [{:id "msg" :label "Messaging" :search "chat"}
+                                                      {:id "same"}]})
+                [titled plain] (lists/rows spec {})]
+            (is (= "Messaging" (:label titled)))
+            (is (= "chat msg" (:search titled)))
+            (is (nil? (:search plain)) "an id that is the label adds nothing")
+            (is (= ["Messaging"] (mapv :label (search/rank "msg" [titled plain] {}))))))
         (testing "failures become warning rows"
           (let [spec (lists/compile-list :broken {:list {:exec ["sh" "-c" "echo nope >&2; exit 3"]}})
                 [row] (lists/rows spec {})]

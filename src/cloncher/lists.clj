@@ -258,7 +258,10 @@
         alt (when-let [key (:alt spec)]
               (when (not= key enter) (bind spec key item available hooks)))]
     (cond-> (merge (select-keys item display-keys)
-                   {:row-id (str "list:" (name (:name spec)) ":" (:id item))})
+                   {:row-id (str "list:" (name (:name spec)) ":" (:id item))}
+                   ;; A row shows its label but is also found by its id.
+                   (when (not= (:id item) (:label item))
+                     {:search (str/join " " (remove str/blank? [(:search item) (:id item)]))}))
       primary (merge primary)
       alt (assoc :alt-action (:action alt) :alt-hint (:hint alt)))))
 
