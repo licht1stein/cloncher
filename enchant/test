@@ -12,6 +12,11 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 export CLONCHER_ROOT="$PWD" CLONCHER_CONFIG="$work/config.edn" CLONCHER_PICK="$work/pick" TEST_DIR="$work"
 export XDG_CACHE_HOME="$work/cache"
+enchant/build-display "$work/display"
+echo '{:menus {:main {:items [{:label "Test" :action {:exec ["false"]}}]}}}' >"$work/demo.edn"
+CLONCHER_WINDOW=1 CLONCHER_CONFIG="$work/demo.edn" \
+  "$work/display" --png "$work/root.png" ec run -I enchant enchant/display_main.ec
+test -s "$work/root.png"
 "${CC:-cc}" -std=c11 -O2 "-DFONT_PATH=\"$(fc-match -f '%{file}' 'JetBrainsMono Nerd Font')\"" \
   enchant/content_test.c -o "$work/content-test" $(pkg-config --cflags --libs wayland-client xkbcommon freetype2)
 "$work/content-test"
@@ -102,6 +107,22 @@ SH
 chmod +x "$work/niri" "$work/nmcli"
 ln -s /bin/false "$work/noctalia"
 ln -s /bin/false "$work/mullvad"
+# The adapter acknowledges the first edit and hands back queued text after
+# discovery. No activation is sent, and a backspace revisits the prior prefix.
+printf '%s\n' '["w","w",false,false,false]' true '"if"' '["i","i",false,false,false]' \
+  '["BackSpace","",false,false,false]' '["Escape","",false,false,false]' |
+  PATH="$work:$PATH" CLONCHER_WINDOW=1 ec run -I enchant enchant/display_main.ec >"$work/frames" || [[ $? == 1 ]]
+python3 - "$work/frames" <<'PY'
+import json, sys
+with open(sys.argv[1]) as stream:
+    root, pending, ready, partial, found, restored = map(json.loads, stream)
+def labels(frame):
+    return [c[-1] for c in frame[3] if c[0] == "text"]
+assert root[0] == "frame" and pending[0] == "pending" and ready == ["typeahead"]
+assert "w" in labels(pending) and "wif" in labels(partial)
+assert "wifi" in labels(found) and "Office" in labels(found)
+assert partial == restored
+PY
 printf '%s\n' '["query","wifi",false]' null |
   PATH="$work:$PATH" CLONCHER_WINDOW=1 ec run -I enchant enchant/main.ec >"$work/session" || [[ $? == 1 ]]
 python3 -B - "$work/session" <<'PY'

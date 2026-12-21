@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stage the interpreted launcher and the separate experimental Wayland host.
+# Stage the compiled Wayland picker and the interpreted fallback.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p target/enchant
@@ -14,6 +14,8 @@ done
 install -d "$stage/enchant/host"
 install -m644 -t "$stage/enchant/host" enchant/host/*.py
 install -m755 -t "$stage/enchant/host" enchant/host/{pick,timer}
+enchant/build-display "$stage/display"
+ec build -I enchant -o "$stage/display-main" enchant/display_main.ec
 
 font=$(fc-match -f '%{file}' 'JetBrainsMono Nerd Font')
 test -r "$font"
@@ -23,6 +25,6 @@ test -r "$font"
 
 CLONCHER_CONFIG="$PWD/$stage/resources/cloncher/default.edn" \
   "$stage/bin/cloncher-ec" rows main >/dev/null
-tar -C "$stage" -czf "$stage/cloncher-ec.tar.gz" bin enchant resources layer
+tar -C "$stage" -czf "$stage/cloncher-ec.tar.gz" bin enchant resources layer display display-main
 cp -a "$stage/." target/enchant/
 echo 'Ready: target/enchant/bin/cloncher-ec and target/enchant/cloncher-ec.tar.gz'

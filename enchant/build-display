@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+out=${1:-target/enchant/display}
+mkdir -p "$(dirname "$out")"
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+protocols=$(pkg-config --variable=pkgdatadir wayland-protocols)
+for file in stable/viewporter/viewporter staging/fractional-scale/fractional-scale-v1; do
+  wayland-scanner client-header "$protocols/$file.xml" "$tmp/${file##*/}.h"
+  wayland-scanner private-code "$protocols/$file.xml" "$tmp/${file##*/}.c"
+done
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter -I"$tmp" \
+  enchant/host/display.c "$tmp"/*.c -o "$out" \
+  $(pkg-config --cflags --libs wayland-client xkbcommon pangocairo json-c) -lm

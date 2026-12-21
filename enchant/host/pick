@@ -52,11 +52,26 @@ class Picker:
         self.loop = GLib.MainLoop()
         self.status = 1
         self.window = Gtk.Window(title="Enchant", decorated=False, resizable=False)
+        self.panel = self.window
         if isinstance(self.window.get_display(), GdkWayland.WaylandDisplay) and Layer.is_supported():
+            self.window.set_resizable(True)
             Layer.init_for_window(self.window)
             Layer.set_namespace(self.window, "enchant")
             Layer.set_layer(self.window, Layer.Layer.OVERLAY)
             Layer.set_keyboard_mode(self.window, Layer.KeyboardMode.EXCLUSIVE)
+            for edge in (Layer.Edge.TOP, Layer.Edge.BOTTOM, Layer.Edge.LEFT, Layer.Edge.RIGHT):
+                Layer.set_anchor(self.window, edge, True)
+            Layer.set_exclusive_zone(self.window, -1)
+            self.window.add_css_class("backdrop")
+            backdrop = Gtk.Box()
+            self.window.set_child(backdrop)
+            self.panel = Gtk.Box(hexpand=True, vexpand=True, halign=Gtk.Align.CENTER,
+                                 valign=Gtk.Align.CENTER)
+            backdrop.append(self.panel)
+            outside = Gtk.GestureClick(button=0)
+            outside.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+            outside.connect("pressed", self.outside)
+            self.window.add_controller(outside)
 
         self.window.connect("close-request", self.cancel)
         keys = Gtk.EventControllerKey()
@@ -68,7 +83,7 @@ class Picker:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
                       margin_top=16, margin_bottom=16, margin_start=16, margin_end=16,
                       width_request=480)
-        self.window.set_child(box)
+        self.set_panel(box)
         title = Gtk.Label(label=prompt, xalign=0, wrap=True, max_width_chars=50)
         title.add_css_class("heading")
         self.title = title
@@ -111,6 +126,25 @@ class Picker:
             self.selection.connect('notify::selected', self.refresh)
             if not self.session:
                 self.show_rows(prompt, visible, [line.removesuffix('\n') for line in sys.stdin])
+
+    def set_panel(self, child):
+        if self.panel is self.window:
+            self.window.set_child(child)
+        else:
+            old = self.panel.get_first_child()
+            if old:
+                self.panel.remove(old)
+            self.panel.append(child)
+
+    def outside(self, gesture, count, x, y):
+        ok, bounds = self.panel.compute_bounds(self.window)
+        if ok and not (bounds.get_x() <= x < bounds.get_x() + bounds.get_width()
+                       and bounds.get_y() <= y < bounds.get_y() + bounds.get_height()):
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+            if self.session:
+                self.dismissed = True
+                self.worker.terminate()
+            self.loop.quit()
 
     def show_rows(self, prompt, visible, labels, hints=None, query="", selected=0, nested=False,
                   details=None, fixed=None, previews=None, mode="", edits=None, error="", ranking=None):
@@ -395,9 +429,10 @@ class Picker:
             if op == "note":
                 if self.note is None:
                     self.note = Note(self.cancel)
-                    self.window.set_child(self.note)
-                    self.window.add_css_class("scratchpad")
-                    self.window.set_default_size(720, 232)
+                    self.set_panel(self.note)
+                    self.panel.add_css_class("scratchpad")
+                    if self.panel is self.window:
+                        self.window.set_default_size(720, 232)
                 self.busy = False
                 self.window.present()
                 self.note.load(*args)
@@ -450,7 +485,8 @@ class Picker:
         finally:
             self.window.destroy()
             worker.stdin.close()
-        return worker.wait()
+        result = worker.wait()
+        return 1 if getattr(self, "dismissed", False) else result
 
     def run(self):
         self.window.present()

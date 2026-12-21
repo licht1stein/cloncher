@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Only inject clicks and keystrokes inside an isolated Xvfb + nested Niri.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+enchant/build-display "$work/display"
+export CLONCHER_ROOT="$PWD" CLONCHER_WINDOW=1 CLONCHER_CONFIG="$work/config.edn"
+cat >"$CLONCHER_CONFIG" <<'EDN'
+{:menus {:main {:items [{:label "More" :action {:menu :more}}]}
+         :more {:items [{:label "Alpha" :action {:exec ["false"]}}
+                        {:label "Beta" :action {:exec ["true"]}}]}}}
+EDN
+for scale in 1.5 2; do
+  echo "output \"winit\" { scale $scale; }" >"$work/config.kdl"
+  XDG_RUNTIME_DIR="$work" XDG_CONFIG_HOME="$work" XDG_CACHE_HOME="$work/cache" \
+    timeout 18 xvfb-run -a -s '-screen 0 1920x1200x24' bash -seu -- "$scale" <<'SH'
+unset WAYLAND_DISPLAY NIRI_SOCKET
+cd "$CLONCHER_ROOT"
+d=$XDG_RUNTIME_DIR
+niri -c "$d/config.kdl" >"$d/niri.log" 2>&1 & compositor=$!
+trap 'kill "$compositor" 2>/dev/null || true; wait "$compositor" || true' EXIT
+for i in {1..100}; do [[ -S $d/wayland-1 ]] && break; sleep .04; done
+export WAYLAND_DISPLAY=wayland-1
+win=$(xdotool search --sync --name '^niri$' | head -1)
+xdotool windowfocus "$win"
+WAYLAND_DEBUG=client "$d/display" ec run -I enchant enchant/display_main.ec 2>"$d/wire" & app=$!
+frame() {
+  for i in {1..100}; do
+    if [[ $(grep -c '\.attach(wl_buffer' "$d/wire") -ge $1 ]]; then return; fi
+    sleep .04
+  done
+  tail "$d/wire" >&2; exit 1
+}
+frame 1
+if [[ $1 == 2 ]]; then
+  grep -q 'preferred_scale(240)' "$d/wire"
+  grep -q 'set_destination(640, 400)' "$d/wire"
+else
+  grep -q 'preferred_scale(180)' "$d/wire"
+  grep -q 'set_destination(853, 533)' "$d/wire"
+fi
+grep -q 'damage_buffer(0, 0, 1280, 800)' "$d/wire"
+xdotool key Return
+frame 2
+xdotool mousemove --window "$win" 640 440 click 1
+frame 3
+xdotool key b
+frame 4
+xdotool mousemove --window "$win" 12 12 click 1
+rc=0
+wait "$app" || rc=$?
+[[ $rc == 1 ]]
+echo "Nested Niri: $1× rendering, submenu, inside click, typing and outside dismissal passed"
+SH
+done

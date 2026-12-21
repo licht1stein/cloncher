@@ -1,8 +1,9 @@
 (ns window (:require [catalog :as c] [clojure.string :as s] [guards :as guards]))
 
-;; Only the GTK host and its child share these pipes. No socket or daemon.
-;; Actions stay in Enchant; the host gets display fields and row indices.
+;; The native entry installs a local picker. The legacy GTK entry exchanges
+;; display fields and row indices with its parent instead.
 (def connected? (= "1" (ec.sys/env "CLONCHER_WINDOW")))
+(def picker (atom nil))
 
 (defn valid-choice? [choice size]
   (and (vector? choice) (contains? #{3 4} (count choice))
@@ -16,11 +17,14 @@
                               (string? (first parent)) (integer? (second parent))
                               (>= (second parent) 0)))))))))
 
-(defn request [message]
+(defn exchange [message]
   (println (ec.data.json/encode message))
   (let [line (ec.io/read-stdin-line)]
     (c/check line "Window disconnected")
     (ec.data.json/decode line)))
+
+(defn request [message]
+  (if-let [handle @picker] (handle message) (exchange message)))
 
 (defn hide []
   (when connected? (request ["hide"])))

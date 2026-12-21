@@ -5,6 +5,18 @@ export CLONCHER_ROOT="$root"
 export CLONCHER_COMPAT=${CLONCHER_COMPAT:-$HOME/.local/bin/cloncher}
 custom_picker=${CLONCHER_PICK:-}
 export CLONCHER_PICK=${CLONCHER_PICK:-$root/enchant/host/pick}
+display=$root/display
+[[ -x $display ]] || display=$root/target/enchant/display
+native=0
+interpreted=0
+if [[ -x $display && -n ${WAYLAND_DISPLAY:-} && -z $custom_picker && ${GDK_BACKEND:-} != x11 ]]; then
+  native=1
+fi
+case ${1:-} in
+  --native) native=1; shift ;;
+  --interpreted) native=1; interpreted=1; shift ;;
+  --gtk) native=0; shift ;;
+esac
 case ${1:-} in
   dmenu|secret)
     mode=$1; shift
@@ -16,7 +28,8 @@ case ${1:-} in
   keys|clipboard-capture|project-add)
     exec "$CLONCHER_COMPAT" "$@" ;;
   --help|-h)
-    echo 'Usage: cloncher-ec [root | menu NAME | apps | files | windows | projects | wifi | note | rename-workspace | search QUERY | rows NAME | audit [NAME] | dmenu [-p PROMPT] | secret [-p PROMPT]]'
+    echo 'Usage: cloncher-ec [--native | --interpreted | --gtk] [root | menu NAME | apps | files | windows | projects | wifi | note | rename-workspace | search QUERY | rows NAME | audit [NAME] | dmenu [-p PROMPT] | secret [-p PROMPT]]'
+    echo 'Wayland defaults to the native display after enchant/build. Use --gtk for the previous picker.'
     echo 'Uses installed Cloncher for clipboard, key display, mail codes, project-add.'; exit ;;
 esac
 if [[ ${1:-} == projects && ${2:-} == add ]]; then exec "$CLONCHER_COMPAT" "$@"; fi
@@ -36,6 +49,23 @@ if [[ ! -e $CLONCHER_CONFIG ]]; then
 fi
 if [[ ${1:-} == audit ]]; then
   ec run -I "$root/enchant" "$root/enchant/audit.ec" "$CLONCHER_CONFIG" "${2:-main}"
+elif [[ $native == 1 && ${1:-} != rows && ${1:-} != search ]]; then
+  if [[ ! -x $display ]]; then echo "Build the native display with enchant/build first" >&2; exit 2; fi
+  worker=${display%/*}/display-main
+  # Never replay a failed compiled activation in the interpreter. Choose the
+  # worker before launch, using source when the checkout has newer edits.
+  if [[ -x $worker && $interpreted == 0 ]]; then
+    for module in "$root"/enchant/*.ec; do
+      if [[ $module != *_test.ec && $module -nt $worker ]]; then interpreted=1; break; fi
+    done
+  else
+    interpreted=1
+  fi
+  if [[ $interpreted == 1 ]]; then
+    CLONCHER_WINDOW=1 "$display" ec run -I "$root/enchant" "$root/enchant/display_main.ec" "$@"
+  else
+    CLONCHER_WINDOW=1 "$display" "$worker" "$@"
+  fi
 elif [[ -z $custom_picker && ${1:-} != rows && ${1:-} != search ]]; then
   # One window and one interpreted Enchant process for this invocation.
   "$CLONCHER_PICK" --session ec run -I "$root/enchant" "$root/enchant/main.ec" "$@"

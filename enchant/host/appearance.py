@@ -36,7 +36,8 @@ def _palette():
 
 
 _CSS = """
-window.enchant {
+window.backdrop { background: transparent; box-shadow: none; }
+.enchant {
     background: alpha(%(terminal_background)s, 0.87);
     border: 1px solid alpha(%(outline_variant)s, 0.67);
     border-radius: 12px;
@@ -64,7 +65,7 @@ window.enchant {
     font-size: 17px;
 }
 .enchant .note button { color: %(terminal_foreground)s; }
-window.enchant.scratchpad { border-radius: 22px; }
+.enchant.scratchpad { border-radius: 22px; }
 .enchant .note-title { font: 500 15px sans-serif; }
 .enchant .note-icon { background: %(primary)s; color: %(on_primary)s; border-radius: 8px; }
 .enchant .note-footer {
@@ -190,7 +191,7 @@ def install(picker, box, title):
     Gtk.StyleContext.add_provider_for_display(
         picker.window.get_display(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
     )
-    picker.window.add_css_class("enchant")
+    picker.panel.add_css_class("enchant")
     box.set_spacing(0)
     box.set_size_request(638, -1)
     box.set_margin_start(0)
