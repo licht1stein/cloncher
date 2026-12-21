@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+export CLONCHER_ROOT="$root"
+export CLONCHER_COMPAT=${CLONCHER_COMPAT:-$HOME/.local/bin/cloncher}
+custom_picker=${CLONCHER_PICK:-}
+export CLONCHER_PICK=${CLONCHER_PICK:-$root/enchant/host/pick}
+case ${1:-} in
+  dmenu|secret)
+    mode=$1; shift
+    prompt=Choose; [[ $mode == secret ]] && prompt=Password
+    if [[ $# == 2 && ( $1 == -p || $1 == --prompt ) ]]; then prompt=$2; shift 2; fi
+    if [[ $# != 0 ]]; then echo "Usage: cloncher-ec $mode [-p PROMPT]" >&2; exit 2; fi
+    # Keep secrets completely outside Enchant state, traces and files.
+    exec "$CLONCHER_PICK" "$prompt" "$mode" ;;
+  keys|clipboard-capture|project-add)
+    exec "$CLONCHER_COMPAT" "$@" ;;
+  --help|-h)
+    echo 'Usage: cloncher-ec [root | menu NAME | apps | files | windows | projects | wifi | note | rename-workspace | search QUERY | rows NAME | audit [NAME] | dmenu [-p PROMPT] | secret [-p PROMPT]]'
+    echo 'Uses installed Cloncher for clipboard, key display, mail codes, project-add.'; exit ;;
+esac
+if [[ ${1:-} == projects && ${2:-} == add ]]; then exec "$CLONCHER_COMPAT" "$@"; fi
+config_home=${XDG_CONFIG_HOME:-}
+[[ $config_home == /* ]] || config_home=$HOME/.config
+export CLONCHER_CONFIG=${CLONCHER_CONFIG:-$config_home/cloncher/config.edn}
+work=$(mktemp -d "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/cloncher-ec.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+export CLONCHER_ROWS=$work/rows
+if [[ ! -e $CLONCHER_CONFIG ]]; then
+  dir=$(dirname "$CLONCHER_CONFIG")
+  mkdir -p -- "$dir"
+  pending=$(mktemp "$dir/.config.XXXXXXXX")
+  trap 'rm -f -- "$pending"; rm -rf -- "$work"' EXIT
+  cp "$root/resources/cloncher/default.edn" "$pending"
+  ln -- "$pending" "$CLONCHER_CONFIG" 2>/dev/null || [[ -f $CLONCHER_CONFIG ]]
+fi
+if [[ ${1:-} == audit ]]; then
+  ec run -I "$root/enchant" "$root/enchant/audit.ec" "$CLONCHER_CONFIG" "${2:-main}"
+elif [[ -z $custom_picker && ${1:-} != rows && ${1:-} != search ]]; then
+  # One window and one interpreted Enchant process for this invocation.
+  "$CLONCHER_PICK" --session ec run -I "$root/enchant" "$root/enchant/main.ec" "$@"
+else
+  ec run -I "$root/enchant" "$root/enchant/main.ec" "$@"
+fi

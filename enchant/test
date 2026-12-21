@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+for test in enchant/*_test.ec; do ec run -I enchant "$test"; done
+ec check enchant
+ec lint enchant
+ec verify --deep --strict enchant
+/usr/bin/python3 -B enchant/cli_test.py
+/usr/bin/python3 -B enchant/timer_test.py
+xvfb-run -a /usr/bin/python3 -B enchant/host_test.py
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+export CLONCHER_ROOT="$PWD" CLONCHER_CONFIG="$work/config.edn" CLONCHER_PICK="$work/pick" TEST_DIR="$work"
+export XDG_CACHE_HOME="$work/cache"
+"${CC:-cc}" -std=c11 -O2 "-DFONT_PATH=\"$(fc-match -f '%{file}' 'JetBrainsMono Nerd Font')\"" \
+  enchant/content_test.c -o "$work/content-test" $(pkg-config --cflags --libs wayland-client xkbcommon freetype2)
+"$work/content-test"
+bin/cloncher-ec rows main >"$work/main"
+cmp resources/cloncher/default.edn "$CLONCHER_CONFIG"
+[[ $(wc -l <"$work/main") == 14 ]]
+[[ $(bin/cloncher-ec search screenshot | wc -l) == 3 ]]
+[[ $(bin/cloncher-ec audit mail) == *':parents [:main]'* ]]
+cat >"$CLONCHER_CONFIG" <<'EDN'
+{:menus {:main {:prompt "Main" :items [{:label "More" :action {:menu :more}}]}
+         :more {:prompt "More" :items [{:label "Same" :action {:exec ["false"]}}
+                                       {:label "Same" :action {:exec ["sh" "-c" "printf %s \"$1\" >>\"$TEST_DIR/log\"" "test" "$(false)"]}}]}}}
+EDN
+cat >"$CLONCHER_PICK" <<'PICK'
+#!/usr/bin/env bash
+set -eu
+case $1 in
+ Main) echo "${CHOICE:-0}" ;;
+ More) [[ $(cat) == $'Same\nSame' ]] || exit 3; echo 1 ;;
+ *) exit 3 ;;
+esac
+PICK
+chmod +x "$CLONCHER_PICK"
+# Exercise the same session protocol as the GTK host, without a display.
+printf '%s\n' '[0,"Mor",false]' null '[0,"Mor",false]' '[1,"",false]' true |
+  CLONCHER_WINDOW=1 ec run -I enchant enchant/main.ec >"$work/session"
+python3 - "$work/session" <<'PY'
+import json, sys
+with open(sys.argv[1]) as stream:
+    root, child, restored, again, hide = map(json.loads, stream)
+assert root[:3] == ["pick", "Main", 1]
+assert child == again and child[3] == ["Same", "Same"] and child[7]
+assert restored[5:8] == ["Mor", 0, False]
+assert hide == ["hide"]
+PY
+[[ $(cat "$work/log") == '$(false)' ]]
+rm "$work/log"
+bin/cloncher-ec
+[[ $(cat "$work/log") == '$(false)' ]]
+if CHOICE=999 bin/cloncher-ec 2>"$work/err"; then exit 1; else [[ $? == 2 ]]; fi
+grep -q 'Invalid picker response' "$work/err"
+if CLONCHER_PICK=/bin/false bin/cloncher-ec; then exit 1; else [[ $? == 1 ]]; fi
+printf '{}\n' >>"$CLONCHER_CONFIG"
+if bin/cloncher-ec rows main 2>"$work/err"; then exit 1; else [[ $? == 2 ]]; fi
+grep -q 'Expected one configuration' "$work/err"
+mkdir "$work/project"
+echo sample >"$work/project/inside.txt"
+printf '(("%s/project/"))\n' "$work" >"$work/projects"
+echo '{:menus {:main {:items []} :files {:items []} :projects {:items []}}}' >"$CLONCHER_CONFIG"
+printf '%s\n' '["query","@proj",false,["marker",2]]' '[0,"proj",false]' '[0,"",false]' null null null null |
+  LAUNCHER_PROJECTS_FILE="$work/projects" XDG_STATE_HOME="$work" CLONCHER_WINDOW=1 \
+    ec run -I enchant enchant/main.ec >"$work/session" || [[ $? == 1 ]]
+python3 -B - "$work/session" <<'PY'
+import json, os, sys
+sys.path.insert(0, "enchant/host")
+import matching
+with open(sys.argv[1]) as stream:
+    root, projects, actions, files, back, up, restored = map(json.loads, stream)
+assert files[10] == [os.path.join(os.environ["TEST_DIR"], "project/inside.txt")]
+assert restored[5:8] == ["marker", 2, False]
+assert projects[5] == up[5] == "proj" and back[3] == actions[3]
+codes = matching.shortcuts(110)
+assert codes[:3] == ["aaa", "aas", "aad"] and len(set(codes)) == 110
+fixed = matching.shortcuts(15, ["a", "sa"])
+assert not any(x.startswith(y) for x in fixed for y in fixed if x != y)
+index = [matching.prepare(x) for x in ["Code Editor", "Copy", "Code Editor"]]
+assert matching.rank(index, "ce", [], [], ranking=[(0,0,0,n,None) for n in (0,0,2)]) == [2,0]
+PY
+cat >"$CLONCHER_CONFIG" <<'EDN'
+{:menus {:main {:items [{:label "Windows" :action {:menu :windows}}
+                        {:label "Connect" :action {:menu :connect}}]}
+         :windows {:items [{:provider :windows/list}]}
+         :connect {:items [{:provider :connect/status}]}
+         :wifi {:items [{:provider :wifi/networks}]}}}
+EDN
+cat >"$work/niri" <<'SH'
+#!/bin/sh
+echo '[{"id":42,"app_id":"editor","title":"fixture/project"}]'
+SH
+cat >"$work/nmcli" <<'SH'
+#!/bin/sh
+case "$*" in
+  'radio wifi') echo enabled ;;
+  *'list --rescan no') printf '%s\n' ':Cafe_Free:AA\:BB\:CC\:DD\:EE\:FF:85:WPA2:wlan0' \
+    '*:Office:AA\:BB\:CC\:DD\:EE\:01:50:WPA2:wlan0' ;;
+esac
+SH
+chmod +x "$work/niri" "$work/nmcli"
+ln -s /bin/false "$work/noctalia"
+ln -s /bin/false "$work/mullvad"
+printf '%s\n' '["query","wifi",false]' null |
+  PATH="$work:$PATH" CLONCHER_WINDOW=1 ec run -I enchant enchant/main.ec >"$work/session" || [[ $? == 1 ]]
+python3 -B - "$work/session" <<'PY'
+import json, sys
+sys.path.insert(0, "enchant/host")
+import matching
+with open(sys.argv[1]) as stream:
+    root, results = map(json.loads, stream)
+assert root[2] == 2 and root[11] == "initial"
+index = [matching.prepare(a+" "+b) for a,b in zip(results[3],results[4])]
+for query, label in [("fixture/project","fixture/project"), ("editor","fixture/project"),
+                     ("wifi","Office"), ("Cafe_Free","Cafe_Free")]:
+    matches = matching.rank(index, query, results[8], results[9], ranking=results[14])
+    assert matches and results[8][matches[0]][1].startswith(label), query
+    if query == "wifi":
+        assert [results[14][i][4] for i in matches[:3]] == ["connected", "available", None]
+PY
+echo 'Launcher integration passed'

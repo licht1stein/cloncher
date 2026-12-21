@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Stage the interpreted launcher and the separate experimental Wayland host.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p target/enchant
+stage=$(mktemp -d target/enchant-stage.XXXXXXXX)
+trap 'rm -rf -- "$stage"' EXIT
+
+install -Dm755 bin/cloncher-ec "$stage/bin/cloncher-ec"
+install -Dm644 resources/cloncher/default.edn "$stage/resources/cloncher/default.edn"
+for module in enchant/*.ec; do
+  [[ $module == *_test.ec ]] || install -Dm644 "$module" "$stage/$module"
+done
+install -d "$stage/enchant/host"
+install -m644 -t "$stage/enchant/host" enchant/host/*.py
+install -m755 -t "$stage/enchant/host" enchant/host/{pick,timer}
+
+font=$(fc-match -f '%{file}' 'JetBrainsMono Nerd Font')
+test -r "$font"
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter \
+  "-DFONT_PATH=\"$font\"" enchant/host/layer.c -o "$stage/layer" \
+  $(pkg-config --cflags --libs wayland-client xkbcommon freetype2)
+
+CLONCHER_CONFIG="$PWD/$stage/resources/cloncher/default.edn" \
+  "$stage/bin/cloncher-ec" rows main >/dev/null
+tar -C "$stage" -czf "$stage/cloncher-ec.tar.gz" bin enchant resources layer
+cp -a "$stage/." target/enchant/
+echo 'Ready: target/enchant/bin/cloncher-ec and target/enchant/cloncher-ec.tar.gz'

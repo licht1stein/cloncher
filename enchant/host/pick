@@ -1,0 +1,476 @@
+#!/usr/bin/python3
+"""Enchant picker. Requires PyGObject, GTK 4.12+ and gtk4-layer-shell."""
+
+import ctypes
+import json
+import os
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+
+# Give Enchant a head start while PyGObject loads GTK and connects to the
+# display. The worker blocks on its first reply; it cannot activate a row.
+# Standalone pickers (including password input) never start a worker.
+session_worker = None
+if __name__ == "__main__" and sys.argv[1:2] == ["--session"]:
+    session_worker = subprocess.Popen(
+        sys.argv[2:], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        env=dict(os.environ, CLONCHER_WINDOW="1"),
+    )
+
+import gi
+
+# Layer shell must intercept Wayland calls before PyGObject loads GTK.
+ctypes.CDLL("libgtk4-layer-shell.so.0", mode=ctypes.RTLD_GLOBAL)
+gi.require_version("Gtk4LayerShell", "1.0")
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+gi.require_version("GdkWayland", "4.0")
+from gi.repository import Gdk, GdkWayland, GLib, Gtk, Gtk4LayerShell as Layer, Pango
+
+
+import appearance
+import matching
+from preview import Preview
+from note import Note
+
+
+class Picker:
+    def __init__(self, prompt, mode, visible=None):
+        self.updating = self.latched = self.defer_cancel = False
+        self.pending = self.inflight = self.defer_enter = self.jump = None
+        self.codes, self.matches, self.details, self.previews = [], [], [], []
+        self.mode = self.error = ''
+        self.note = None
+        self.parent = None
+        self.last_local = ("", 0)
+        self.visible = visible
+        self.session = mode == "session"
+        self.nested = self.busy = False
+        self.input_mode = mode in ("secret", "input")
+        self.loop = GLib.MainLoop()
+        self.status = 1
+        self.window = Gtk.Window(title="Enchant", decorated=False, resizable=False)
+        if isinstance(self.window.get_display(), GdkWayland.WaylandDisplay) and Layer.is_supported():
+            Layer.init_for_window(self.window)
+            Layer.set_namespace(self.window, "enchant")
+            Layer.set_layer(self.window, Layer.Layer.OVERLAY)
+            Layer.set_keyboard_mode(self.window, Layer.KeyboardMode.EXCLUSIVE)
+
+        self.window.connect("close-request", self.cancel)
+        keys = Gtk.EventControllerKey()
+        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self.key_pressed)
+        keys.connect("key-released", self.key_released)
+        self.window.add_controller(keys)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
+                      margin_top=16, margin_bottom=16, margin_start=16, margin_end=16,
+                      width_request=480)
+        self.window.set_child(box)
+        title = Gtk.Label(label=prompt, xalign=0, wrap=True, max_width_chars=50)
+        title.add_css_class("heading")
+        self.title = title
+        box.append(title)
+        self.entry = Gtk.PasswordEntry() if mode == "secret" else Gtk.Entry()
+        self.entry.set_enable_undo(False)
+        self.entry.connect("activate", self.accept)
+        box.append(self.entry)
+
+        self.view = None
+        if not self.input_mode:
+            self.print_label = mode == "dmenu"
+            self.labels = self.folded = []
+            self.rows = Gtk.StringList()
+            self.selection = Gtk.SingleSelection(model=self.rows)
+            factory = Gtk.SignalListItemFactory()
+            self.view = Gtk.ListView(model=self.selection, factory=factory,
+                                     single_click_activate=False, focusable=False)
+            self.view.connect("activate", self.activate_row)
+            scroll = Gtk.ScrolledWindow(child=self.view, propagate_natural_height=True,
+                                        max_content_height=360, min_content_height=40,
+                                        hscrollbar_policy=Gtk.PolicyType.NEVER)
+            self.scroll = scroll
+            box.append(scroll)
+            self.message = Gtk.Label(xalign=0, margin_start=8)
+            self.message.add_css_class("dim-label")
+            box.append(self.message)
+            self.entry.connect("changed", self.filter)
+        appearance.install(self, box, title)
+        if self.view is not None:
+            self.preview = Preview(self)
+            parent = self.scroll.get_parent()
+            previous = self.scroll.get_prev_sibling()
+            parent.remove(self.scroll)
+            body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+            parent.insert_child_after(body, previous)
+            self.scroll.set_hexpand(True)
+            body.append(self.scroll)
+            body.append(self.preview.box)
+            self.selection.connect('notify::selected', self.refresh)
+            if not self.session:
+                self.show_rows(prompt, visible, [line.removesuffix('\n') for line in sys.stdin])
+
+    def show_rows(self, prompt, visible, labels, hints=None, query="", selected=0, nested=False,
+                  details=None, fixed=None, previews=None, mode="", edits=None, error="", ranking=None):
+        self.updating = True
+        self.title.set_text(prompt)
+        self.nested, self.visible, self.mode = nested, visible, mode
+        self.input_mode = False
+        self.jump = None
+        self.labels, self.details, self.fixed = labels, details or [], fixed or []
+        self.previews, self.edits = previews or [], edits or []
+        self.ranking = ranking
+        self.index = [matching.prepare(label + ' ' + (hints[i] if hints else ''))
+                      for i, label in enumerate(labels)]
+        self.entry.set_placeholder_text(('Search' if visible is not None else prompt).rstrip('…') + '…')
+        self.last_query = query
+        self.error = error
+        self.entry.set_text(query)
+        self.entry.set_position(-1)
+        self.updating = False
+        self.filter(self.entry)
+        if selected in self.matches:
+            self.select(self.matches.index(selected))
+
+    def refresh(self, *args):
+        if self.updating or self.input_mode:
+            return
+        appearance.refresh(self)
+        pos = self.selection.get_selected()
+        path = self.previews[self.matches[pos]] if self.previews and pos < len(self.matches) else None
+        self.preview.update(path)
+
+    def schedule_query(self, query):
+        if self.pending:
+            GLib.source_remove(self.pending)
+        if self.mode == "initial" and not query.startswith(("/", "@", "=", ">", "(")):
+            # One request prepares the whole search index. Start on the first
+            # character; later edits can be applied locally when it arrives.
+            self.pending = GLib.idle_add(self.query, query)
+        else:
+            self.pending = GLib.timeout_add(45, self.query, query)
+
+    def query(self, query):
+        self.pending = None
+        if not self.busy:
+            self.inflight = query
+            self.finish(['query', query, False, self.parent])
+        return False
+
+    def filter(self, entry):
+        if self.input_mode or self.updating:
+            return
+        query = entry.get_text()
+        if self.defer_enter and self.defer_enter[0] != query:
+            self.defer_enter = None
+        if self.pending:
+            GLib.source_remove(self.pending)
+            self.pending = None
+        self.jump = None
+        if self.inflight is not None:
+            return  # Reconcile the current input when the response arrives.
+        dynamic = self.mode in ('files', 'projects', 'expression')
+        prefix = self.visible is not None and query.startswith(('/', '@', '=', '>', '('))
+        if self.visible is not None:
+            if not prefix:
+                self.parent = None
+            elif self.parent is None:
+                self.parent = self.last_local
+        message = self.error if query == self.last_query else ''
+        initial = self.mode == 'initial' and query.strip()
+        if self.session and (initial or dynamic or prefix) and self.last_query != query:
+            self.matches = []
+            self.schedule_query(query)
+            message = 'Searching…'
+        elif dynamic:
+            self.matches = list(range(len(self.labels)))
+        elif not query.strip():
+            self.matches = list(range(len(self.labels) if self.visible is None else self.visible))
+        elif prefix and not self.session:
+            self.matches = []
+            message = 'Press Enter to continue'
+        else:
+            self.matches = matching.rank(self.index, query, self.details, self.fixed,
+                                         None if self.print_label else 80, self.ranking)
+        fixed = [self.fixed[i] for i in self.matches] if self.fixed else []
+        if self.visible is not None and not query.strip() and self.ranking:
+            # Assign the regular menu first so transient rows never shift its keys.
+            live = sum(self.ranking[i][1] for i in self.matches)
+            if live:
+                fixed[live:] = matching.shortcuts(len(self.matches) - live, fixed[live:])
+        self.codes = matching.shortcuts(len(self.matches), fixed)
+        self.scroll.set_visible(bool(self.matches))
+        self.message.set_visible(bool(message) or not self.matches)
+        self.message.set_text(message or ('No matches' if self.labels or query else 'No items available'))
+        self.updating = True
+        self.rows.splice(0, self.rows.get_n_items(), [self.labels[i] for i in self.matches])
+        self.updating = False
+        if self.matches:
+            self.select(0)
+        if self.visible is not None and not prefix:
+            self.last_local = (query, self.matches[0] if self.matches else 0)
+        self.refresh()
+
+    def select(self, position):
+        self.selection.set_selected(position)
+        if self.visible is not None:
+            self.last_local = (self.entry.get_text(), self.matches[position])
+        self.view.scroll_to(position, Gtk.ListScrollFlags.SELECT, None)
+
+    def set_jump(self, prefix):
+        self.jump = prefix
+        pos = self.selection.get_selected()
+        if prefix:
+            for i, code in enumerate(self.codes):
+                if code == prefix:
+                    self.jump = None
+                    return self.activate_row(self.view, i)
+                if code.startswith(prefix):
+                    pos = i
+                    break
+            else:
+                self.jump = None
+        if pos < len(self.matches):
+            self.select(pos)
+        self.refresh()
+
+    def key_released(self, controller, key, code, modifiers):
+        if key in (Gdk.KEY_Alt_L, Gdk.KEY_Alt_R) and self.jump is not None and not self.latched:
+            self.set_jump(None)
+
+    def key_pressed(self, controller, key, code, modifiers):
+        ctrl = bool(modifiers & Gdk.ModifierType.CONTROL_MASK)
+        alt = bool(modifiers & Gdk.ModifierType.ALT_MASK)
+        enter = key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter)
+        if self.note is not None:
+            if key == Gdk.KEY_Escape:
+                self.cancel()
+                return True
+            if ctrl and enter:
+                self.finish(self.note.text())
+                return True
+            return self.busy
+        if self.inflight is not None or self.pending:
+            if key == Gdk.KEY_Escape:
+                self.defer_enter = None
+                if self.inflight is not None:
+                    self.defer_cancel = True
+                else:
+                    GLib.source_remove(self.pending)
+                    self.pending = None
+                    self.cancel()
+                return True
+            if enter:
+                # Never run a history suggestion or an unseen menu action.
+                text = self.entry.get_text()
+                if text.startswith('='):
+                    self.defer_enter = (text, ctrl)
+                return True
+            return False
+        if self.busy:
+            return True
+        if self.input_mode:
+            if key == Gdk.KEY_Escape:
+                return self.cancel()
+            return False
+        if self.jump is not None:
+            if key == Gdk.KEY_Escape or (ctrl and key == Gdk.KEY_g) or (key == Gdk.KEY_BackSpace and not self.jump):
+                self.set_jump(None)
+                return True
+            if key == Gdk.KEY_BackSpace:
+                self.set_jump(self.jump[:-1])
+                return True
+            if key == Gdk.KEY_semicolon:
+                self.set_jump(None)
+                return False
+        if key == Gdk.KEY_Escape or (key == Gdk.KEY_BackSpace and self.nested
+                                     and not self.entry.get_text()):
+            self.cancel()
+            return True
+        if ctrl and key == Gdk.KEY_r and self.session and (self.visible is not None or self.mode == 'expression'):
+            text = self.entry.get_text()
+            self.entry.set_text(('>' if text.startswith('>>') else '>>') + text.lstrip('>'))
+            self.entry.set_position(-1)
+            return True
+        if self.print_label and enter and ctrl:
+            self.finish(self.entry.get_text())
+            return True
+        if not self.matches:
+            return False
+        if not ctrl and self.mode != 'expression' and key == Gdk.KEY_semicolon:
+            self.latched = True
+            self.set_jump('')
+            return True
+        if not ctrl and (alt or self.jump is not None):
+            letter = chr(Gdk.keyval_to_unicode(key)).lower()
+            if letter.isascii() and letter.isalnum():
+                if self.jump is None:
+                    self.latched = False
+                self.set_jump((self.jump or '') + letter)
+                return True
+        pos = self.selection.get_selected()
+        if pos >= len(self.matches):
+            return False
+        original = self.matches[pos]
+        if key == Gdk.KEY_Tab and self.edits and self.edits[original]:
+            self.entry.set_text(self.edits[original])
+            self.entry.set_position(-1)
+            return True
+        if self.session and enter and ctrl:
+            self.finish([original, self.entry.get_text(), True])
+            return True
+        step = {Gdk.KEY_Up: -1, Gdk.KEY_Down: 1,
+                Gdk.KEY_Page_Up: -9, Gdk.KEY_Page_Down: 9}.get(key)
+        if ctrl:
+            step = {Gdk.KEY_j: 1, Gdk.KEY_n: 1, Gdk.KEY_k: -1, Gdk.KEY_p: -1}.get(key, step)
+        if step:
+            self.select(max(0, min(pos + step, len(self.matches) - 1)))
+            return True
+        return False
+
+    def activate_row(self, view, position):
+        if self.busy or position >= len(self.matches):
+            return
+        original = self.matches[position]
+        if self.session:
+            return self.finish([original, self.entry.get_text(), False])
+        self.finish(self.labels[original] if self.print_label else original)
+
+    def accept(self, entry):
+        if self.input_mode:
+            self.finish(entry.get_text())
+        elif not self.session and self.visible is not None and entry.get_text().startswith(("/", "@", "=")):
+            self.finish(["prefix", entry.get_text(), False] if self.session else entry.get_text())
+        elif self.print_label and not self.matches:
+            self.finish(entry.get_text())
+        elif self.matches:
+            self.activate_row(self.view, self.selection.get_selected())
+
+    def finish(self, result):
+        if self.session:
+            if self.busy:
+                return
+            self.busy = True
+            if self.input_mode:
+                self.hide()
+            self.send(result)
+            return
+        print(result, flush=True)
+        self.status = 0
+        self.loop.quit()
+
+    def cancel(self, *args):
+        if self.session:
+            self.finish(None)
+        else:
+            self.loop.quit()
+        return True
+
+    def hide(self):
+        self.window.set_visible(False)
+        self.window.get_display().flush()
+
+    def send(self, value):
+        self.worker.stdin.write((json.dumps(value, ensure_ascii=False) + "\n").encode())
+        self.worker.stdin.flush()
+
+    def receive(self, fd, condition):
+        data = os.read(fd, 65536)
+        if not data:
+            self.loop.quit()
+            return False
+        self.buffer.extend(data)
+        if not self.buffer.endswith(b"\n"):
+            return True
+        # Each request blocks the Enchant worker until exactly one reply.
+        try:
+            op, *args = json.loads(self.buffer)
+            self.buffer.clear()
+            if op == "hide":
+                self.hide()
+                self.send(True)
+                return True
+            if op == "note":
+                if self.note is None:
+                    self.note = Note(self.cancel)
+                    self.window.set_child(self.note)
+                    self.window.add_css_class("scratchpad")
+                    self.window.set_default_size(720, 232)
+                self.busy = False
+                self.window.present()
+                self.note.load(*args)
+                return True
+            if op == "input":
+                self.input_mode = True
+                self.nested = False
+                self.title.set_text(args[0])
+                self.entry.set_text("")
+                self.entry.set_placeholder_text("")
+                self.scroll.set_visible(False)
+                self.message.set_visible(False)
+                self.preview.update(None)
+                appearance.refresh(self)
+            elif op == "pick":
+                old = self.inflight
+                current = self.entry.get_text()
+                self.inflight = None
+                self.show_rows(*args)
+                if old is not None and current != old:
+                    if old.startswith(('/', '@')) and self.mode in ('files', 'projects'):
+                        current = current.removeprefix(old[0])
+                    self.entry.set_text(current)
+            else:
+                raise ValueError("Unknown Enchant window message")
+            self.busy = False
+            self.window.present()
+            self.entry.grab_focus()
+            self.entry.set_position(-1)
+            if self.defer_cancel:
+                self.defer_cancel = False
+                self.cancel()
+            elif self.defer_enter is not None and not self.pending:
+                (submitted, ctrl), self.defer_enter = self.defer_enter, None
+                if submitted == self.entry.get_text() and self.matches:
+                    self.finish([self.matches[0], submitted, ctrl])
+        except Exception:
+            self.worker.terminate()
+            self.loop.quit()
+            raise
+        return True
+
+    def run_session(self, worker):
+        self.worker = worker
+        self.buffer = bytearray()
+        GLib.io_add_watch(worker.stdout.fileno(), GLib.PRIORITY_DEFAULT,
+                          GLib.IO_IN | GLib.IO_HUP, self.receive)
+        try:
+            self.loop.run()
+        finally:
+            self.window.destroy()
+            worker.stdin.close()
+        return worker.wait()
+
+    def run(self):
+        self.window.present()
+        self.entry.grab_focus()
+        self.loop.run()
+        self.window.destroy()
+        return self.status
+
+
+if __name__ == "__main__":
+    if session_worker is not None:
+        with session_worker:
+            if not Gdk.Display.get_default():
+                session_worker.terminate()
+                sys.exit("Enchant: no graphical display")
+            sys.exit(Picker("Menu", "session").run_session(session_worker))
+    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] not in ("input", "secret", "dmenu") and not sys.argv[2].isdigit()):
+        sys.exit("Usage: pick PROMPT [input|secret|dmenu|VISIBLE_ROWS]")
+    if not Gdk.Display.get_default():
+        sys.exit("Enchant: no graphical display")
+    mode = sys.argv[2] if len(sys.argv) == 3 else "pick"
+    visible = int(mode) if mode.isdigit() else None
+    sys.exit(Picker(sys.argv[1], "pick" if visible is not None else mode, visible).run())
