@@ -23,6 +23,28 @@
 (assert (not (logic/valid-box? {:x 10 :y 10 :w 3 :h 20})))
 (assert (= "100,50 200x150" (logic/format-slurp {:x 100 :y 50 :w 200 :h 150})))
 
+;; Preview fit-image & display->image coordinate mapping
+(let [fit (logic/fit-image 1920 1080 1280 800)]
+  (assert (= 1232 (:w fit)))
+  (assert (= 693 (:h fit)))
+  (assert (= 24 (:x fit))))
+(let [small (logic/fit-image 100 50 1280 800)]
+  ;; Capped at 2x upscale
+  (assert (= 200 (:w small)))
+  (assert (= 100 (:h small))))
+(assert (= {:x 200 :y 100 :w 400 :h 200}
+           (logic/display->image-box {:x 100 :y 50 :w 200 :h 100} 600 400 1200 800)))
+
+;; ffmpeg annotation filters
+(assert (= ["drawbox=x=10:y=20:w=100:h=50:color=#ff5555:t=5"
+            "drawbox=x=30:y=40:w=80:h=20:color=#f1fa8c@0.38:t=fill"
+            "drawbox=x=5:y=5:w=50:h=30:color=#0a1512:t=fill"]
+           (logic/annotation-filters
+             [{:tool :rect :color "#ff5555" :x 10 :y 20 :w 100 :h 50}
+              {:tool :highlight :color "#f1fa8c" :x 30 :y 40 :w 80 :h 20}
+              {:tool :redact :color "#ff5555" :x 5 :y 5 :w 50 :h 30}]
+             1920 1080)))
+
 ;; Output selection
 (let [outs [{:id 10 :name "DP-1"} {:id 11 :name "eDP-1"}]]
   (assert (= {:id 11 :name "eDP-1"} (logic/select-output outs "eDP-1")))
@@ -34,11 +56,11 @@
            (logic/default-output-path "/home/me" "20261222-104500")))
 
 ;; CLI argument parsing
-(assert (= {:mode "region" :output nil :copy? true :notify? true :delay-ms 0}
+(assert (= {:mode "region" :output nil :copy? true :notify? true :annotate? true :delay-ms 0}
            (logic/parse-args [])))
-(assert (= {:mode "screen" :output "/tmp/a.png" :copy? false :notify? false :delay-ms 150}
-           (logic/parse-args ["screen" "-o" "/tmp/a.png" "--no-copy" "--no-notify" "--delay" "150"])))
-(assert (= {:mode "select" :output nil :copy? true :notify? true :delay-ms 0}
+(assert (= {:mode "screen" :output "/tmp/a.png" :copy? false :notify? false :annotate? false :delay-ms 150}
+           (logic/parse-args ["screen" "-o" "/tmp/a.png" "--no-copy" "--no-notify" "--no-annotate" "--delay" "150"])))
+(assert (= {:mode "select" :output nil :copy? true :notify? true :annotate? true :delay-ms 0}
            (logic/parse-args ["select"])))
 
 (println "screenshot tests passed")
