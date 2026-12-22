@@ -408,10 +408,16 @@
                     (:ready? st)
                     (let [{:keys [format width height stride]} (:chosen st)
                           mem (:mem st)
-                          raw (ec.io.files/read (str "/proc/self/fd/" (:fd mem)))]
+                          raw (ec.io.files/read (str "/proc/self/fd/" (:fd mem)))
+                          cap {:raw raw :width width :height height :stride stride
+                               :format format :y-invert? (:y-invert? st)}]
                       (ec.wl/munmap-pool (:pool-id mem))
-                      (normalize-to-bgra! {:raw raw :width width :height height :stride stride
-                                           :format format :y-invert? (:y-invert? st)}))
+                      ;; Skip ffmpeg on open if already tightly-packed ARGB/XRGB
+                      (if (and (or (= format 0) (= format 1))
+                               (= stride (* width 4))
+                               (not (:y-invert? st)))
+                        cap
+                        (normalize-to-bgra! cap)))
 
                     (:failed? st)
                     (do (when-let [mem (:mem st)] (ec.wl/munmap-pool (:pool-id mem)))
@@ -456,24 +462,11 @@
       (when-not (zero? rc2) (throw "Could not decode window PNG"))
       {:raw raw :width w :height h :stride (* w 4) :format 0})))
 
-(defn- bake-bgra!
-  "Composite image-space annotations onto raw BGRA pixels via magick; returns BGRA bytes."
-  [{:keys [raw width height]} annotations]
-  (if (empty? annotations)
-    raw
-    (let [draw-args (logic/magick-annotation-args annotations width height)
-          args (vec (concat ["-size" (str width "x" height) "-depth" "8" "bgra:-"]
-                            draw-args
-                            ["-depth" "8" "bgra:-"]))
-          [out rc] (ec.sys/cmd "magick" args {:stdin raw})]
-      (if (and (zero? rc) (= (ec.data.bytes/size out) (* width height 4)))
-        out
-        raw))))
-
 (defn encode-png!
-  "Composite annotations onto captured BGRA pixels and write lossless PNG to out-path."
-  [{:keys [raw width height]} annotations out-path]
-  (let [draw-args (logic/magick-annotation-args annotations width height)
+  "Composite annotations onto captured pixels and write lossless PNG to out-path."
+  [capture annotations out-path]
+  (let [{:keys [raw width height]} (normalize-to-bgra! capture)
+        draw-args (logic/magick-annotation-args annotations width height false)
         args (vec (concat ["-size" (str width "x" height) "-depth" "8" "bgra:-"]
                           draw-args
                           ["-depth" "8" (str "png:" out-path)]))
@@ -506,17 +499,27 @@
             extra (vec (repeatedly (- needed have) #(make-rect-layer! c parent)))]
         (swap! c update :drag-layers into extra)))))
 
-(defn- rebuild-preview-buffer! [c capture]
-  (let [{:keys [items img-rect]} @c
-        {:keys [width height stride format]} capture
-        mapped (mapv #(logic/map-item-to-image % (:w img-rect) (:h img-rect) width height) items)
-        baked (bake-bgra! capture mapped)
-        buf (upload-raw-buffer! c baked width height stride format)]
-    (swap! c assoc :img-buf buf :needs-bake? false :base-dirty? true)))
+(defn- rebuild-ann-overlay! [c]
+  ;; Zero-stdin transparent overlay at logical display size (~3 MB vs 33 MB 4K).
+  (let [{:keys [items img-rect ann-layer]} @c
+        {:keys [x y w h]} img-rect]
+    (if (empty? items)
+      (do (place-rect! c ann-layer 0 0 0 0 0)
+          (swap! c assoc :needs-bake? false))
+      (let [mapped (mapv #(logic/map-item-to-image % w h w h) items)
+            draw-args (logic/magick-annotation-args mapped w h true)
+            args (vec (concat ["-size" (str w "x" h) "xc:none"]
+                              draw-args
+                              ["-depth" "8" "bgra:-"]))
+            [raw rc] (ec.sys/cmd "magick" args)]
+        (when (and (zero? rc) (= (ec.data.bytes/size raw) (* w h 4)))
+          (let [buf (upload-raw-buffer! c raw w h (* w 4) 0)]
+            (place-rect! c ann-layer buf x y w h)))
+        (swap! c assoc :needs-bake? false)))))
 
-(defn- draw-annotate! [c capture]
+(defn- draw-annotate! [c]
   (when (:needs-bake? @c)
-    (rebuild-preview-buffer! c capture))
+    (rebuild-ann-overlay! c))
   (let [{:keys [canvas img-rect img-buf img-layer frame-layers anchor current tool color-idx
                 surface vp dim-buf frame-buf color-bufs hl-bufs blur-buf
                 base-dirty? toolbar-dirty?]} @c
@@ -620,11 +623,12 @@
               img-buf (upload-raw-buffer! c raw width height stride format)
               frame-layers (vec (repeatedly 4 #(make-rect-layer! c surface)))
               img-layer (make-rect-layer! c surface)
+              ann-layer (make-rect-layer! c surface)
               toolbar-layer (make-rect-layer! c surface)]
           (swap! c merge {:dim-buf dim-buf :frame-buf frame-buf :blur-buf blur-buf
                           :color-bufs color-bufs :hl-bufs hl-bufs
                           :img-buf img-buf :frame-layers frame-layers
-                          :img-layer img-layer :toolbar-layer toolbar-layer}))
+                          :img-layer img-layer :ann-layer ann-layer :toolbar-layer toolbar-layer}))
         (send! c surface 6 [])
         (let [finish! (fn [action]
                         (let [st @c
@@ -646,7 +650,7 @@
                 (do
                   (when (and (:canvas st) (:dirty st)
                              (>= (- (ec.core.time/monotonic) (:last-draw st)) 8))
-                    (draw-annotate! c capture))
+                    (draw-annotate! c))
                   (when-let [msgs (pump-once! c 16)]
                     (doseq [{:keys [obj op words]} msgs]
                       (let [st @c]

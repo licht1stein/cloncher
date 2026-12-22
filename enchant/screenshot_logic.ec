@@ -166,59 +166,65 @@
           (range (inc steps)))))
 
 (defn magick-annotation-args
-  "Build ImageMagick CLI drawing/blur arguments for image-space annotations."
-  [annotations img-w img-h]
-  (let [dim (max img-w img-h)
-        thick (max 3 (quot dim 360))
-        head-len (max 14 (quot dim 60))
-        head-w (max 7 (quot dim 120))
-        stamp-r (max 14 (quot dim 75))
-        stamp-pt (max 16 (int (+ 0.5 (* stamp-r 1.2))))]
-    (reduce
-      (fn [acc item]
-        (case (:tool item)
-          :rect
-          (let [{:keys [x y w h color]} item]
-            (into acc ["-fill" "none" "-stroke" color "-strokewidth" (str thick)
-                       "-draw" (str "rectangle " x "," y " " (+ x w) "," (+ y h))]))
+  "Build ImageMagick CLI drawing/blur arguments for annotations.
+   When overlay? is true (transparent xc:none live preview), :blur renders
+   as a frosted translucent box; final export applies real Gaussian blur."
+  ([annotations img-w img-h] (magick-annotation-args annotations img-w img-h false))
+  ([annotations img-w img-h overlay?]
+   (let [dim (max img-w img-h)
+         thick (max 3 (quot dim 360))
+         head-len (max 14 (quot dim 60))
+         head-w (max 7 (quot dim 120))
+         stamp-r (max 14 (quot dim 75))
+         stamp-pt (max 16 (int (+ 0.5 (* stamp-r 1.2))))]
+     (reduce
+       (fn [acc item]
+         (case (:tool item)
+           :rect
+           (let [{:keys [x y w h color]} item]
+             (into acc ["-fill" "none" "-stroke" color "-strokewidth" (str thick)
+                        "-draw" (str "rectangle " x "," y " " (+ x w) "," (+ y h))]))
 
-          :highlight
-          (let [{:keys [x y w h color]} item]
-            (into acc ["-fill" (str color "60") "-stroke" "none"
-                       "-draw" (str "rectangle " x "," y " " (+ x w) "," (+ y h))]))
+           :highlight
+           (let [{:keys [x y w h color]} item]
+             (into acc ["-fill" (str color "60") "-stroke" "none"
+                        "-draw" (str "rectangle " x "," y " " (+ x w) "," (+ y h))]))
 
-          :blur
-          (let [{:keys [x y w h]} item]
-            (into acc ["-region" (str w "x" h "+" x "+" y)
-                       "-blur" "0x12"
-                       "+region"]))
+           :blur
+           (let [{:keys [x y w h]} item]
+             (if overlay?
+               (into acc ["-fill" "#182420d8" "-stroke" "#344c42" "-strokewidth" "1"
+                          "-draw" (str "rectangle " x "," y " " (+ x w) "," (+ y h))])
+               (into acc ["-region" (str w "x" h "+" x "+" y)
+                          "-blur" "0x12"
+                          "+region"])))
 
-          :arrow
-          (let [{:keys [x1 y1 x2 y2 color]} item
-                {:keys [shaft-x2 shaft-y2 tip left right]}
-                (arrow-geometry x1 y1 x2 y2 head-len head-w)]
-            (into acc ["-fill" color "-stroke" color "-strokewidth" (str thick)
-                       "-draw" (str "stroke-linecap round line " x1 "," y1 " " shaft-x2 "," shaft-y2)
-                       "-stroke" "none"
-                       "-draw" (str "polygon " (first tip) "," (second tip) " "
-                                    (first left) "," (second left) " "
-                                    (first right) "," (second right))]))
+           :arrow
+           (let [{:keys [x1 y1 x2 y2 color]} item
+                 {:keys [shaft-x2 shaft-y2 tip left right]}
+                 (arrow-geometry x1 y1 x2 y2 head-len head-w)]
+             (into acc ["-fill" color "-stroke" color "-strokewidth" (str thick)
+                        "-draw" (str "stroke-linecap round line " x1 "," y1 " " shaft-x2 "," shaft-y2)
+                        "-stroke" "none"
+                        "-draw" (str "polygon " (first tip) "," (second tip) " "
+                                     (first left) "," (second left) " "
+                                     (first right) "," (second right))]))
 
-          :stamp
-          (let [{:keys [x y n color]} item
-                label (str n)
-                digits (count label)
-                tx (max 0 (- x (int (+ 0.5 (* stamp-pt (if (= 1 digits) 0.33 0.64))))))
-                ty (max 0 (- y (int (+ 0.5 (* stamp-pt 0.58)))))
-                text-color (if (= color "#f1fa8c") "#0a1512" "#ffffff")]
-            (into acc ["-fill" color "-stroke" "#ffffff" "-strokewidth" (str (max 2 (quot thick 2)))
-                       "-draw" (str "circle " x "," y " " x "," (- y stamp-r))
-                       "-fill" text-color "-stroke" "none"
-                       "-font" "DejaVu-Sans-Bold" "-pointsize" (str stamp-pt)
-                       "-gravity" "NorthWest" "-annotate" (str "+" tx "+" ty) label]))
+           :stamp
+           (let [{:keys [x y n color]} item
+                 label (str n)
+                 digits (count label)
+                 tx (max 0 (- x (int (+ 0.5 (* stamp-pt (if (= 1 digits) 0.33 0.64))))))
+                 ty (max 0 (- y (int (+ 0.5 (* stamp-pt 0.58)))))
+                 text-color (if (= color "#f1fa8c") "#0a1512" "#ffffff")]
+             (into acc ["-fill" color "-stroke" "#ffffff" "-strokewidth" (str (max 2 (quot thick 2)))
+                        "-draw" (str "circle " x "," y " " x "," (- y stamp-r))
+                        "-fill" text-color "-stroke" "none"
+                        "-font" "DejaVu-Sans-Bold" "-pointsize" (str stamp-pt)
+                        "-gravity" "NorthWest" "-annotate" (str "+" tx "+" ty) label]))
 
-          acc))
-      [] annotations)))
+           acc))
+       [] annotations))))
 
 (defn toolbar-magick-args
   "Build HiDPI transparent rounded-pill toolbar draw args using the active theme."
