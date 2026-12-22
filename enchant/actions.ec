@@ -53,6 +53,13 @@
           (ec.io.files/file? local) local
           :else "screenshot")))
 
+(defn- screenshot-cmd [config mode]
+  (let [dir (:screenshots-dir config)
+        base ["niri" "msg" "action" "spawn" "--" (screenshot-bin) mode "--delay" "150"]]
+    (command (if (and (string? dir) (not (s/blank? dir)))
+               (conj base "--dir" (expand dir))
+               base))))
+
 (defn execute [config action]
   (case (:call action)
     :copy (command ["wl-copy" "--" (:text action)])
@@ -60,9 +67,9 @@
     :workspace/rename (when-let [label (ask "Workspace name")]
                         (when-not (s/blank? label) (command ["niri" "msg" "action" "set-workspace-name" "--" label])))
     :notes/scratchpad (note config)
-    :screen/screenshot-region (command ["niri" "msg" "action" "spawn" "--" (screenshot-bin) "region" "--delay" "150"])
-    :screen/screenshot-window (command ["niri" "msg" "action" "spawn" "--" (screenshot-bin) "window" "--delay" "150"])
-    :screen/screenshot-screen (command ["niri" "msg" "action" "spawn" "--" (screenshot-bin) "screen" "--delay" "150"])
+    :screen/screenshot-region (screenshot-cmd config "region")
+    :screen/screenshot-window (screenshot-cmd config "window")
+    :screen/screenshot-screen (screenshot-cmd config "screen")
     :packages/aur (when-let [query (ask "AUR search")]
                     (when-not (s/blank? query)
                       (let [root (or (ec.sys/env "CLONCHER_DOTFILES") (expand "~/dotfiles"))]

@@ -903,7 +903,7 @@
         (ec.sys/cmd "rm" ["-f" tmp])))))
 
 (defn- timestamp []
-  (let [[out rc] (ec.sys/cmd "date" ["+%Y%m%d-%H%M%S"])]
+  (let [[out rc] (ec.sys/cmd "date" ["+%Y-%m-%d_%H-%M-%S"])]
     (if (zero? rc) (s/trim out) (str (ec.core.time/system-time :second)))))
 
 (defn- copy-clipboard! [path]
@@ -920,7 +920,7 @@
     (when (pos? cut)
       (ec.io.files/mkdir-p (subs path 0 cut)))))
 
-(defn- deliver! [capture {:keys [output copy? notify? annotate?]}]
+(defn- deliver! [capture {:keys [output dir copy? notify? annotate?]}]
   (let [decision (if annotate?
                    (annotate! capture)
                    {:action :save :annotations []})]
@@ -937,7 +937,8 @@
               0
               (finally
                 (ec.sys/cmd "rm" ["-f" tmp]))))
-          (let [path (or output (logic/default-output-path (ec.sys/env "HOME") (timestamp)))]
+          (let [save-dir (or dir (ec.sys/env "CLONCHER_SCREENSHOTS_DIR"))
+                path (or output (logic/default-output-path (ec.sys/env "HOME") save-dir (timestamp)))]
             (ensure-parent! path)
             (encode-png! capture annotations path)
             (when copy? (copy-clipboard! path))
@@ -967,7 +968,7 @@
         "window"
         (deliver! (capture-window-raw!) opts)
 
-        (do (println "Usage: screenshot [region|screen|window|select] [--output PATH] [--no-annotate] [--no-copy] [--no-notify] [--delay MS]")
+        (do (println "Usage: screenshot [region|screen|window|select] [--output PATH] [--dir DIR] [--no-annotate] [--no-copy] [--no-notify] [--delay MS]")
             2)))
     (catch e
       (println (str "screenshot: " e))

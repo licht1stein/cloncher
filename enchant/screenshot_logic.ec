@@ -429,12 +429,24 @@
         (first (filter #(= preferred-name (:name %)) outputs)))
       (first outputs)))
 
-(defn default-output-path [home stamp]
-  (str home "/Pictures/Screenshots/screenshot-" stamp ".png"))
+(defn expand-dir [home dir]
+  (let [raw (if (and (string? dir) (not (s/blank? dir)))
+              (let [t (s/trim dir)]
+                (cond (= t "~") home
+                      (s/starts-with? t "~/") (str home (subs t 1))
+                      :else t))
+              (str home "/Screenshots"))]
+    (if (and (> (count raw) 1) (s/ends-with? raw "/"))
+      (subs raw 0 (dec (count raw)))
+      raw)))
+
+(defn default-output-path
+  ([home stamp] (default-output-path home nil stamp))
+  ([home dir stamp] (str (expand-dir home dir) "/" stamp ".png")))
 
 (defn parse-args [args]
   (loop [xs (vec args)
-         opts {:mode "region" :output nil :copy? true :notify? true
+         opts {:mode "region" :output nil :dir nil :copy? true :notify? true
                :annotate? true :delay-ms 0}]
     (if (empty? xs)
       opts
@@ -446,6 +458,10 @@
           (or (= arg "--output") (= arg "-o"))
           (recur (if (seq more) (subvec more 1) [])
                  (assoc opts :output (first more)))
+
+          (or (= arg "--dir") (= arg "-d"))
+          (recur (if (seq more) (subvec more 1) [])
+                 (assoc opts :dir (first more)))
 
           (= arg "--no-copy")
           (recur more (assoc opts :copy? false))

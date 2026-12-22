@@ -1,6 +1,8 @@
 ;; Cloncher menu configuration. Items appear in the order listed.
 {;; Quick note appends timestamped entries to this Org file.
  ;; :scratchpad "~/org/scratchpad.org"
+ ;; Folder where native screenshots are saved (default "~/Screenshots").
+ ;; :screenshots-dir "~/Screenshots"
  ;; The daemon records every clipboard change into an encrypted history when this is true.
  :clipboard-history false
  ;; File search (/) indexes your home folder. Build output, dependency and cache

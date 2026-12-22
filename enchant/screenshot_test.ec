@@ -104,11 +104,15 @@
   (assert (= {:id 11 :name "eDP-1"} (logic/select-output outs "eDP-1")))
   (assert (= {:id 10 :name "DP-1"} (logic/select-output outs "HDMI-1")))
   (assert (= {:id 10 :name "DP-1"} (logic/select-output outs nil))))
-(assert (= "/home/me/Pictures/Screenshots/screenshot-20261222-104500.png"
-           (logic/default-output-path "/home/me" "20261222-104500")))
-(assert (= {:mode "region" :output nil :copy? true :notify? true :annotate? true :delay-ms 0}
+(assert (= "/home/me/Screenshots/2026-12-22_10-45-00.png"
+           (logic/default-output-path "/home/me" "2026-12-22_10-45-00")))
+(assert (= "/home/me/Pictures/Shots/2026-12-22_10-45-00.png"
+           (logic/default-output-path "/home/me" "~/Pictures/Shots/" "2026-12-22_10-45-00")))
+(assert (= "/tmp/shots/2026-12-22_10-45-00.png"
+           (logic/default-output-path "/home/me" "/tmp/shots" "2026-12-22_10-45-00")))
+(assert (= {:mode "region" :output nil :dir nil :copy? true :notify? true :annotate? true :delay-ms 0}
            (logic/parse-args [])))
-(assert (= {:mode "screen" :output "/tmp/a.png" :copy? false :notify? false :annotate? false :delay-ms 150}
-           (logic/parse-args ["screen" "-o" "/tmp/a.png" "--no-copy" "--no-notify" "--no-annotate" "--delay" "150"])))
+(assert (= {:mode "screen" :output "/tmp/a.png" :dir "/tmp/d" :copy? false :notify? false :annotate? false :delay-ms 150}
+           (logic/parse-args ["screen" "-o" "/tmp/a.png" "--dir" "/tmp/d" "--no-copy" "--no-notify" "--no-annotate" "--delay" "150"])))
 
 (println "screenshot tests passed")
