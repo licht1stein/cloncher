@@ -49,12 +49,13 @@
            (logic/display->image-box {:x 100 :y 50 :w 200 :h 100} 600 400 1200 800)))
 (assert (= [200 100] (logic/display->image-pt [100 50] 600 400 1200 800)))
 
-;; Arrow geometry & preview dots
+;; Arrow geometry & preview dots (barbed chevron head)
 (let [g (logic/arrow-geometry 100 100 200 100 20 10)]
   (assert (= [200 100] (:tip g)))
-  (assert (= 180 (:shaft-x2 g)))
+  (assert (= 184 (:shaft-x2 g)))
   (assert (= 100 (:shaft-y2 g)))
   (assert (= [180 110] (:left g)))
+  (assert (= [184 100] (:notch g)))
   (assert (= [180 90] (:right g))))
 (assert (= 5 (count (logic/arrow-preview-dots [0 0] [100 100] 4))))
 
@@ -67,12 +68,12 @@
               {:tool :stamp :color "#b9d65b" :x 80 :y 80 :n 1}]
              1920 1080)
       joined (s/join " " args)]
-  (assert (s/includes? joined "rectangle 10,20 110,70"))
-  (assert (s/includes? joined "#f1fa8c60"))
-  (assert (s/includes? joined "-blur 0x12"))
+  (assert (s/includes? joined "roundrectangle 10,20 110,70"))
+  (assert (s/includes? joined "#f1fa8c4a"))
+  (assert (s/includes? joined "-filter Point"))
   (assert (s/includes? joined "polygon 110,10"))
   (assert (s/includes? joined "DejaVu-Sans-Bold"))
-  (assert (s/includes? joined "-annotate +")))
+  (assert (s/includes? joined "-gravity Center")))
 
 ;; Output selection & CLI parsing
 (let [outs [{:id 10 :name "DP-1"} {:id 11 :name "eDP-1"}]]

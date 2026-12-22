@@ -132,7 +132,7 @@
              :tool (:tool item) :color color))))
 
 (defn arrow-geometry
-  "Compute shaft end and arrowhead triangle vertices for an arrow from (x1,y1) to (x2,y2)."
+  "Compute shaft end and barbed chevron arrowhead vertices for an arrow from (x1,y1) to (x2,y2)."
   [x1 y1 x2 y2 head-len head-w]
   (let [dx (double (- x2 x1))
         dy (double (- y2 y1))
@@ -142,18 +142,25 @@
             uy (/ dy dist)
             px (- 0.0 uy)
             py ux
-            hl (min (double head-len) (* dist 0.45))
+            hl (min (double head-len) (* dist 0.42))
             hw (* hl (safe-ratio head-w head-len))
+            ;; Barbed notch sits 22% forward from the wing base for a sleek chevron head
+            notch-len (* hl 0.78)
+            nx (- (double x2) (* ux notch-len))
+            ny (- (double y2) (* uy notch-len))
             bx (- (double x2) (* ux hl))
             by (- (double y2) (* uy hl))
             lx (int (+ 0.5 (+ bx (* px hw))))
             ly (int (+ 0.5 (+ by (* py hw))))
             rx (int (+ 0.5 (- bx (* px hw))))
             ry (int (+ 0.5 (- by (* py hw))))]
-        {:shaft-x2 (int (+ 0.5 bx))
-         :shaft-y2 (int (+ 0.5 by))
-         :tip [x2 y2] :left [lx ly] :right [rx ry]})
-      {:shaft-x2 x2 :shaft-y2 y2 :tip [x2 y2] :left [x2 y2] :right [x2 y2]})))
+        {:shaft-x2 (int (+ 0.5 nx))
+         :shaft-y2 (int (+ 0.5 ny))
+         :tip [x2 y2]
+         :left [lx ly]
+         :notch [(int (+ 0.5 nx)) (int (+ 0.5 ny))]
+         :right [rx ry]})
+      {:shaft-x2 x2 :shaft-y2 y2 :tip [x2 y2] :left [x2 y2] :notch [x2 y2] :right [x2 y2]})))
 
 (defn arrow-preview-dots
   "Return N evenly spaced [x y] points along an arrow for 120fps subsurface drag preview."
@@ -165,63 +172,89 @@
                (int (+ 0.5 (+ y1 (* (- y2 y1) t))))]))
           (range (inc steps)))))
 
+(defn- signed-offset [n]
+  (if (>= n 0) (str "+" n) (str n)))
+
 (defn magick-annotation-args
-  "Build ImageMagick CLI drawing/blur arguments for annotations.
+  "Build ImageMagick CLI drawing/pixelate-blur arguments for annotations.
    When overlay? is true (transparent xc:none live preview), :blur renders
-   as a frosted translucent box; final export applies real Gaussian blur."
+   as a frosted translucent box; final export applies unreadable mosaic pixelation."
   ([annotations img-w img-h] (magick-annotation-args annotations img-w img-h false))
   ([annotations img-w img-h overlay?]
    (let [dim (max img-w img-h)
-         thick (max 3 (quot dim 360))
-         head-len (max 14 (quot dim 60))
-         head-w (max 7 (quot dim 120))
-         stamp-r (max 14 (quot dim 75))
-         stamp-pt (max 16 (int (+ 0.5 (* stamp-r 1.2))))]
+         thick (max 3 (quot dim 340))
+         radius (max 6 (quot dim 140))
+         sh (max 2 (quot thick 2))
+         head-len (max 16 (int (+ 0.5 (* thick 4.2))))
+         head-w (max 9 (int (+ 0.5 (* thick 2.2))))
+         stamp-r (max 14 (quot dim 115))
+         stamp-pt (max 15 (int (+ 0.5 (* stamp-r 1.15))))
+         block (max 14 (quot dim 120))
+         cx-mid (quot img-w 2)
+         cy-mid (quot img-h 2)]
      (reduce
        (fn [acc item]
          (case (:tool item)
            :rect
-           (let [{:keys [x y w h color]} item]
-             (into acc ["-fill" "none" "-stroke" color "-strokewidth" (str thick)
-                        "-draw" (str "rectangle " x "," y " " (+ x w) "," (+ y h))]))
+           (let [{:keys [x y w h color]} item
+                 r (min radius (quot w 4) (quot h 4))]
+             (into acc ["-fill" "none" "-stroke" "#00000055" "-strokewidth" (str (+ thick 2))
+                        "-draw" (str "roundrectangle " (+ x sh) "," (+ y sh) " "
+                                     (+ x w sh) "," (+ y h sh) " " r "," r)
+                        "-fill" "none" "-stroke" color "-strokewidth" (str thick)
+                        "-draw" (str "roundrectangle " x "," y " " (+ x w) "," (+ y h) " " r "," r)]))
 
            :highlight
-           (let [{:keys [x y w h color]} item]
-             (into acc ["-fill" (str color "60") "-stroke" "none"
-                        "-draw" (str "rectangle " x "," y " " (+ x w) "," (+ y h))]))
+           (let [{:keys [x y w h color]} item
+                 r (min (max 4 (quot radius 2)) (quot w 4) (quot h 4))]
+             (into acc ["-fill" (str color "4a") "-stroke" "none"
+                        "-draw" (str "roundrectangle " x "," y " " (+ x w) "," (+ y h) " " r "," r)]))
 
            :blur
-           (let [{:keys [x y w h]} item]
+           (let [{:keys [x y w h]} item
+                 bw (max 2 (quot w block))
+                 bh (max 2 (quot h block))
+                 r (min 6 (quot w 4) (quot h 4))]
              (if overlay?
-               (into acc ["-fill" "#182420d8" "-stroke" "#344c42" "-strokewidth" "1"
-                          "-draw" (str "rectangle " x "," y " " (+ x w) "," (+ y h))])
-               (into acc ["-region" (str w "x" h "+" x "+" y)
-                          "-blur" "0x12"
-                          "+region"])))
+               (into acc ["-fill" "#182420e0" "-stroke" "#344c42" "-strokewidth" "1"
+                          "-draw" (str "roundrectangle " x "," y " " (+ x w) "," (+ y h) " " r "," r)])
+               (into acc ["(" "+clone" "-crop" (str w "x" h "+" x "+" y) "+repage"
+                          "-scale" (str bw "x" bh "!")
+                          "-filter" "Point" "-resize" (str w "x" h "!") ")"
+                          "-geometry" (str "+" x "+" y) "-composite"])))
 
            :arrow
            (let [{:keys [x1 y1 x2 y2 color]} item
-                 {:keys [shaft-x2 shaft-y2 tip left right]}
-                 (arrow-geometry x1 y1 x2 y2 head-len head-w)]
-             (into acc ["-fill" color "-stroke" color "-strokewidth" (str thick)
+                 {:keys [shaft-x2 shaft-y2 tip left notch right]}
+                 (arrow-geometry x1 y1 x2 y2 head-len head-w)
+                 poly (fn [dx dy]
+                        (str "polygon " (+ (first tip) dx) "," (+ (second tip) dy) " "
+                             (+ (first left) dx) "," (+ (second left) dy) " "
+                             (+ (first notch) dx) "," (+ (second notch) dy) " "
+                             (+ (first right) dx) "," (+ (second right) dy)))]
+             (into acc ["-fill" "#00000050" "-stroke" "#00000050" "-strokewidth" (str (+ thick 2))
+                        "-draw" (str "stroke-linecap round line " (+ x1 sh) "," (+ y1 sh)
+                                     " " (+ shaft-x2 sh) "," (+ shaft-y2 sh))
+                        "-stroke" "none" "-draw" (poly sh sh)
+                        "-fill" color "-stroke" color "-strokewidth" (str thick)
                         "-draw" (str "stroke-linecap round line " x1 "," y1 " " shaft-x2 "," shaft-y2)
-                        "-stroke" "none"
-                        "-draw" (str "polygon " (first tip) "," (second tip) " "
-                                     (first left) "," (second left) " "
-                                     (first right) "," (second right))]))
+                        "-stroke" "none" "-draw" (poly 0 0)]))
 
            :stamp
            (let [{:keys [x y n color]} item
-                 label (str n)
-                 digits (count label)
-                 tx (max 0 (- x (int (+ 0.5 (* stamp-pt (if (= 1 digits) 0.33 0.64))))))
-                 ty (max 0 (- y (int (+ 0.5 (* stamp-pt 0.58)))))
+                 dx (- x cx-mid)
+                 dy (- y cy-mid)
+                 ring (max 2 (quot stamp-r 8))
                  text-color (if (= color "#f1fa8c") "#0a1512" "#ffffff")]
-             (into acc ["-fill" color "-stroke" "#ffffff" "-strokewidth" (str (max 2 (quot thick 2)))
+             (into acc ["-fill" "#00000055" "-stroke" "none"
+                        "-draw" (str "circle " (+ x sh) "," (+ y sh 1) " " (+ x sh) "," (+ (- y stamp-r) sh 1))
+                        "-fill" color "-stroke" "#ffffff" "-strokewidth" (str ring)
                         "-draw" (str "circle " x "," y " " x "," (- y stamp-r))
                         "-fill" text-color "-stroke" "none"
                         "-font" "DejaVu-Sans-Bold" "-pointsize" (str stamp-pt)
-                        "-gravity" "NorthWest" "-annotate" (str "+" tx "+" ty) label]))
+                        "-gravity" "Center"
+                        "-annotate" (str (signed-offset dx) (signed-offset dy)) (str n)
+                        "-gravity" "NorthWest"]))
 
            acc))
        [] annotations))))
