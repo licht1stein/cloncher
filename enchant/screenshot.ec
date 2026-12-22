@@ -1,5 +1,5 @@
-(ns screenshot (:require [screenshot-logic :as logic] [surface.gpu.wayland :as wl]
-                         [ec.str :as s]))
+(ns screenshot (:require [screenshot-logic :as logic] [scene :as scene]
+                         [surface.gpu.wayland :as wl] [ec.str :as s]))
 
 ;; Pure-Enchant Wayland screenshot & annotation tool:
 ;; - Translucent fullscreen layer-shell region selector with arrow cursor & size badge
@@ -132,40 +132,40 @@
     (ec.wl/munmap-pool (:pool-id mem))
     buffer))
 
-(defn- upload-fb-buffer! [c fb w h]
-  (let [stride (* w 4)
-        size (* stride h)
-        mem (ec.wl/create-shm size)
-        pool (allocate! c)
-        buffer (allocate! c)
-        {:keys [fd wl-shm]} @c]
-    (ec.wl/copy-fb-to-shm fb (:pool-id mem) 0)
-    (ec.wl/send fd wl-shm 0 [pool size] [(:fd mem)])
-    (send! c pool 0 [buffer 0 w h stride 1]) ;; XRGB8888
-    (send! c pool 1 [])
-    (ec.wl/munmap-pool (:pool-id mem))
-    buffer))
+(def ui-font
+  (let [[out rc] (ec.sys/cmd "fc-match" ["-f" "%{file}" "JetBrainsMono Nerd Font"])]
+    (if (and (zero? rc) (seq (s/trim out))) (s/trim out) "DejaVu-Sans-Mono")))
+
+(defn- px [scale n]
+  (int (+ 0.5 (* (double scale) (double n)))))
 
 ;; ---- Interactive region selector (replaces slurp) ----
 
-(def badge-w 104)
-(def badge-h 24)
+(def badge-w 108)
+(def badge-h 28)
 
 (defn- draw-size-badge! [c x y w h cw]
-  (let [{:keys [badge-fb badge-layer]} @c
-        fb (or badge-fb (ec.gfx/create badge-w badge-h))
+  (let [{:keys [badge-layer scale]} @c
+        sc (max 1.0 (double (or scale 1.0)))
+        pw (px sc badge-w)
+        ph (px sc badge-h)
+        bg (str (get scene/colors "terminal_background" "#0a1512") "ee")
+        primary (get scene/colors "primary" "#b9d65b")
+        fg (get scene/colors "terminal_foreground" "#dae5df")
         label (str w "×" h)
         bx (min (max 4 (- cw badge-w 4)) x)
-        by (if (>= y (+ badge-h 8)) (- y badge-h 6) (+ y 6))]
-    (ec.gfx/fill-rect fb 0 0 badge-w badge-h 0xff0a1512)
-    (ec.gfx/fill-rect fb 0 0 badge-w 1 0xffb9d65b)
-    (ec.gfx/fill-rect fb 0 (- badge-h 1) badge-w 1 0xffb9d65b)
-    (ec.gfx/fill-rect fb 0 0 1 badge-h 0xffb9d65b)
-    (ec.gfx/fill-rect fb (- badge-w 1) 0 1 badge-h 0xffb9d65b)
-    (ec.gfx/draw-text-aa fb 10 5 label 0xffdae5df "mono" 12)
-    (let [buf (upload-fb-buffer! c fb badge-w badge-h)]
-      (swap! c assoc :badge-fb fb)
-      (place-rect! c badge-layer buf bx by badge-w badge-h))))
+        by (if (>= y (+ badge-h 8)) (- y badge-h 6) (+ y 6))
+        [raw rc] (ec.sys/cmd "magick"
+                             ["-size" (str pw "x" ph) "xc:none"
+                              "-fill" bg "-stroke" primary "-strokewidth" (str (max 1 (px sc 1)))
+                              "-draw" (str "roundrectangle 1,1 " (- pw 2) "," (- ph 2) " " (px sc 7) "," (px sc 7))
+                              "-font" ui-font "-pointsize" (str (max 11 (px sc 12)))
+                              "-fill" fg "-stroke" "none" "-gravity" "Center"
+                              "-annotate" "+0+0" label
+                              "-depth" "8" "bgra:-"])]
+    (when (and (zero? rc) (= (ec.data.bytes/size raw) (* pw ph 4)))
+      (let [buf (upload-raw-buffer! c raw pw ph (* pw 4) 0)]
+        (place-rect! c badge-layer buf bx by badge-w badge-h)))))
 
 (defn- draw-selection! [c]
   (let [{:keys [canvas anchor current surface vp clear-buf dim-buf border-buf masks borders badge-layer]} @c
@@ -223,6 +223,10 @@
         (send! c layer 2 [-1])
         (send! c layer 4 [1])
         (send! c vp 1 [viewport surface])
+        (when-let [fmgr (bind! c "wp_fractional_scale_manager_v1" 1)]
+          (let [fid (allocate! c)]
+            (send! c fmgr 1 [fid surface])
+            (swap! c assoc :fraction fid)))
         (let [clear-buf (raw-1x1-buffer! c nil)
               dim-buf (raw-1x1-buffer! c "\u0000\u0000\u0000X") ;; 35% translucent black
               border-buf (opaque-1x1-buffer! c 0xffb9d65b)
@@ -255,6 +259,9 @@
                           (let [[serial w h] words]
                             (send! c obj 6 [serial])
                             (swap! c assoc :canvas [w h] :dirty true)))
+
+                        (= obj (:fraction st))
+                        (swap! c assoc :scale (/ (double (first words)) 120.0) :dirty true)
 
                         (and (= obj (:seat st)) (zero? op))
                         (do (when (and (pos? (bit-and (first words) 2)) (not (:keyboard st)))
@@ -473,58 +480,18 @@
 ;; ---- Native Wayland Preview & Annotation Overlay ----
 
 (defn- render-toolbar! [c]
-  (let [{:keys [tool color-idx items toolbar-fb toolbar-layer canvas]} @c
+  (let [{:keys [tool color-idx items toolbar-layer canvas scale]} @c
         [cw ch] canvas
-        w logic/toolbar-w
-        h logic/toolbar-h
-        fb (or toolbar-fb (ec.gfx/create w h))
-        next-n (logic/next-stamp-number items)]
-    ;; Pill background + subtle border
-    (ec.gfx/fill-rect fb 0 0 w h 0xff0a1512)
-    (ec.gfx/rounded-rect fb 0 0 w h 10 0xff16231e 0 0 0 0 w h)
-    (ec.gfx/fill-rect fb 0 0 w 1 0xff344c42)
-    (ec.gfx/fill-rect fb 0 (- h 1) w 1 0xff344c42)
-    (ec.gfx/fill-rect fb 0 0 1 h 0xff344c42)
-    (ec.gfx/fill-rect fb (- w 1) 0 1 h 0xff344c42)
-    ;; Dividers
-    (ec.gfx/fill-rect fb 382 9 1 26 0xff344c42)
-    (ec.gfx/fill-rect fb 514 9 1 26 0xff344c42)
-    (doseq [btn logic/toolbar-buttons]
-      (let [{:keys [kind x y] bw :w bh :h} btn]
-        (case kind
-          :tool
-          (let [active? (= tool (:tool btn))
-                bg (if active? 0xffb9d65b 0xff22332c)
-                fg (if active? 0xff1b2b00 0xffdae5df)
-                lbl (if (= :stamp (:tool btn)) (str "N #" next-n) (:label btn))]
-            (ec.gfx/rounded-rect fb x y bw bh 6 bg 0 0 0 0 w h)
-            (ec.gfx/draw-text-aa fb (+ x 8) (+ y 8) lbl fg "mono" 12))
-
-          :color
-          (let [idx (:idx btn)
-                col (nth logic/palette idx)
-                cx (+ x 12) cy (+ y 12)]
-            (when (= idx color-idx)
-              (ec.gfx/draw-circle fb cx cy 11 0xffffffff))
-            (ec.gfx/draw-circle fb cx cy 8 (:argb col)))
-
-          :action
-          (let [act (:action btn)
-                bg (cond (= act :save) 0xffb9d65b
-                         (= act :copy) 0xff344c42
-                         :else 0xff22332c)
-                fg (if (= act :save) 0xff1b2b00 0xffdae5df)
-                lbl (if (and (= act :undo) (pos? (count items)))
-                      (str "^Z " (count items))
-                      (:label btn))]
-            (ec.gfx/rounded-rect fb x y bw bh 6 bg 0 0 0 0 w h)
-            (ec.gfx/draw-text-aa fb (+ x 9) (+ y 8) lbl fg "mono" 12))
-
-          nil)))
-    (let [buf (upload-fb-buffer! c fb w h)
-          tr (logic/toolbar-rect cw ch)]
-      (swap! c assoc :toolbar-fb fb)
-      (place-rect! c toolbar-layer buf (:x tr) (:y tr) w h))))
+        sc (max 1.0 (double (or scale 1.0)))
+        pw (px sc logic/toolbar-w)
+        ph (px sc logic/toolbar-h)
+        args (conj (logic/toolbar-magick-args tool color-idx items sc ui-font scene/colors)
+                   "-depth" "8" "bgra:-")
+        [raw rc] (ec.sys/cmd "magick" args)]
+    (when (and (zero? rc) (= (ec.data.bytes/size raw) (* pw ph 4)))
+      (let [buf (upload-raw-buffer! c raw pw ph (* pw 4) 0)
+            tr (logic/toolbar-rect cw ch)]
+        (place-rect! c toolbar-layer buf (:x tr) (:y tr) logic/toolbar-w logic/toolbar-h)))))
 
 (defn- ensure-drag-layers! [c needed]
   (let [have (count (:drag-layers @c))]
@@ -635,6 +602,10 @@
         (send! c layer 2 [-1])
         (send! c layer 4 [1])
         (send! c vp 1 [viewport surface])
+        (when-let [fmgr (bind! c "wp_fractional_scale_manager_v1" 1)]
+          (let [fid (allocate! c)]
+            (send! c fmgr 1 [fid surface])
+            (swap! c assoc :fraction fid)))
         (let [dim-buf (raw-1x1-buffer! c "\u0000\u0000\u0000\u0070")
               frame-buf (opaque-1x1-buffer! c 0xff344c42)
               blur-buf (raw-1x1-buffer! c "\u0018\u0020\u0018\u0068")
@@ -683,6 +654,9 @@
                                   rect (logic/fit-image width height w h)]
                               (send! c obj 6 [serial])
                               (swap! c assoc :canvas [w h] :img-rect rect :dirty true)))
+
+                          (= obj (:fraction st))
+                          (swap! c assoc :scale (/ (double (first words)) 120.0) :dirty true)
 
                           (and (= obj (:seat st)) (zero? op))
                           (do (when (and (pos? (bit-and (first words) 2)) (not (:keyboard st)))

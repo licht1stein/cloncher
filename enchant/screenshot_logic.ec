@@ -15,24 +15,24 @@
    {:key :yellow :name "Yellow" :hex "#f1fa8c" :argb 0xfff1fa8c :hl "\u0038\u0064\u0060\u0066"}
    {:key :blue   :name "Blue"   :hex "#8be9fd" :argb 0xff8be9fd :hl "\u0065\u005d\u0037\u0066"}])
 
-(def toolbar-w 760)
-(def toolbar-h 44)
+(def toolbar-w 792)
+(def toolbar-h 46)
 
 ;; Clickable toolbar buttons in local toolbar coordinates [0..toolbar-w, 0..toolbar-h]
 (def toolbar-buttons
-  [{:id :tool-arrow     :kind :tool   :tool :arrow     :label "A Arrow"  :x 10  :y 7 :w 78 :h 30}
-   {:id :tool-rect      :kind :tool   :tool :rect      :label "R Rect"   :x 94  :y 7 :w 70 :h 30}
-   {:id :tool-stamp     :kind :tool   :tool :stamp     :label "N 123"    :x 170 :y 7 :w 66 :h 30}
-   {:id :tool-highlight :kind :tool   :tool :highlight :label "H Hi"     :x 242 :y 7 :w 58 :h 30}
-   {:id :tool-blur      :kind :tool   :tool :blur      :label "B Blur"   :x 306 :y 7 :w 68 :h 30}
-   {:id :color-0        :kind :color  :idx 0                             :x 392 :y 10 :w 24 :h 24}
-   {:id :color-1        :kind :color  :idx 1                             :x 422 :y 10 :w 24 :h 24}
-   {:id :color-2        :kind :color  :idx 2                             :x 452 :y 10 :w 24 :h 24}
-   {:id :color-3        :kind :color  :idx 3                             :x 482 :y 10 :w 24 :h 24}
-   {:id :act-undo       :kind :action :action :undo    :label "Undo"     :x 524 :y 7 :w 56 :h 30}
-   {:id :act-copy       :kind :action :action :copy    :label "Copy"     :x 586 :y 7 :w 58 :h 30}
-   {:id :act-save       :kind :action :action :save    :label "Save"     :x 650 :y 7 :w 58 :h 30}
-   {:id :act-cancel     :kind :action :action :cancel  :label "Esc"      :x 714 :y 7 :w 36 :h 30}])
+  [{:id :tool-arrow     :kind :tool   :tool :arrow     :label "󰁔 Arrow" :x 10  :y 7 :w 86 :h 32}
+   {:id :tool-rect      :kind :tool   :tool :rect      :label "󰄱 Rect"  :x 102 :y 7 :w 78 :h 32}
+   {:id :tool-stamp     :kind :tool   :tool :stamp     :label "󰎤 #1"    :x 186 :y 7 :w 68 :h 32}
+   {:id :tool-highlight :kind :tool   :tool :highlight :label "󰸱 Hi"    :x 260 :y 7 :w 62 :h 32}
+   {:id :tool-blur      :kind :tool   :tool :blur      :label "󰂵 Blur"  :x 328 :y 7 :w 74 :h 32}
+   {:id :color-0        :kind :color  :idx 0                             :x 420 :y 11 :w 24 :h 24}
+   {:id :color-1        :kind :color  :idx 1                             :x 450 :y 11 :w 24 :h 24}
+   {:id :color-2        :kind :color  :idx 2                             :x 480 :y 11 :w 24 :h 24}
+   {:id :color-3        :kind :color  :idx 3                             :x 510 :y 11 :w 24 :h 24}
+   {:id :act-undo       :kind :action :action :undo    :label "󰕌 Undo"  :x 552 :y 7 :w 68 :h 32}
+   {:id :act-copy       :kind :action :action :copy    :label "󰆏 Copy"  :x 626 :y 7 :w 68 :h 32}
+   {:id :act-save       :kind :action :action :save    :label "󰆓 Save"  :x 700 :y 7 :w 68 :h 32}
+   {:id :act-cancel     :kind :action :action :cancel  :label "󰅖"       :x 772 :y 7 :w 14 :h 32}])
 
 (defn toolbar-rect [cw ch]
   {:x (quot (- cw toolbar-w) 2)
@@ -219,6 +219,76 @@
 
           acc))
       [] annotations)))
+
+(defn toolbar-magick-args
+  "Build HiDPI transparent rounded-pill toolbar draw args using the active theme."
+  [tool color-idx items scale font colors]
+  (let [s (fn [n] (int (+ 0.5 (* (double scale) (double n)))))
+        pw (s toolbar-w)
+        ph (s toolbar-h)
+        bg (str (get colors "terminal_background" "#0a1512") "ee")
+        surface (get colors "surface_container_low" "#1f2c27")
+        outline (get colors "outline_variant" "#344c42")
+        primary (get colors "primary" "#b9d65b")
+        on-primary (get colors "on_primary" "#233600")
+        fg (get colors "terminal_foreground" "#dae5df")
+        next-n (next-stamp-number items)
+        pt (max 11 (s 12.5))
+        base ["-size" (str pw "x" ph) "xc:none"
+              "-fill" bg "-stroke" outline "-strokewidth" (str (max 1 (s 1)))
+              "-draw" (str "roundrectangle " (s 1) "," (s 1) " " (- pw (s 2)) "," (- ph (s 2)) " " (s 12) "," (s 12))
+              "-fill" outline "-stroke" "none"
+              "-draw" (str "rectangle " (s 410) "," (s 10) " " (s 411) "," (s 36))
+              "-draw" (str "rectangle " (s 542) "," (s 10) " " (s 543) "," (s 36))]]
+    (reduce
+      (fn [acc btn]
+        (let [{:keys [kind x y] bw :w bh :h} btn
+              x1 (s x) y1 (s y) x2 (s (+ x bw)) y2 (s (+ y bh)) r (s 8)]
+          (case kind
+            :tool
+            (let [active? (= tool (:tool btn))
+                  fill (if active? primary surface)
+                  ink (if active? on-primary fg)
+                  lbl (if (= :stamp (:tool btn)) (str "󰎤 #" next-n) (:label btn))]
+              (into acc ["-fill" fill "-stroke" "none"
+                         "-draw" (str "roundrectangle " x1 "," y1 " " x2 "," y2 " " r "," r)
+                         "-font" font "-pointsize" (str pt) "-fill" ink
+                         "-gravity" "NorthWest"
+                         "-annotate" (str "+" (+ x1 (s 10)) "+" (+ y1 (s 8))) lbl]))
+
+            :color
+            (let [idx (:idx btn)
+                  col (nth palette idx)
+                  cx (s (+ x 12)) cy (s (+ y 12))
+                  outer (s 10) inner (s 8)]
+              (into acc (concat
+                          (when (= idx color-idx)
+                            ["-fill" "#ffffff" "-stroke" "none"
+                             "-draw" (str "circle " cx "," cy " " cx "," (- cy outer))])
+                          ["-fill" (:hex col) "-stroke" "none"
+                           "-draw" (str "circle " cx "," cy " " cx "," (- cy inner))])))
+
+            :action
+            (let [act (:action btn)
+                  fill (cond (= act :save) primary
+                             (= act :copy) outline
+                             (= act :cancel) "none"
+                             :else surface)
+                  ink (if (= act :save) on-primary fg)
+                  lbl (if (and (= act :undo) (pos? (count items)))
+                        (str "󰕌 " (count items))
+                        (:label btn))]
+              (into acc (concat
+                          (when-not (= fill "none")
+                            ["-fill" fill "-stroke" "none"
+                             "-draw" (str "roundrectangle " x1 "," y1 " " x2 "," y2 " " r "," r)])
+                          ["-font" font "-pointsize" (str pt) "-fill" ink
+                           "-gravity" "NorthWest"
+                           "-annotate" (str "+" (+ x1 (if (= act :cancel) (s 2) (s 10)))
+                                            "+" (+ y1 (s 8))) lbl])))
+
+            acc)))
+      base toolbar-buttons)))
 
 (defn select-output [outputs preferred-name]
   (or (when (seq preferred-name)

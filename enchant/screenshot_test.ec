@@ -33,8 +33,8 @@
 ;; Toolbar hit-testing
 (let [tr (logic/toolbar-rect 1280 800)]
   (assert (= :tool-arrow (:id (logic/toolbar-hit (+ (:x tr) 20) (+ (:y tr) 20) 1280 800))))
-  (assert (= :tool-stamp (:id (logic/toolbar-hit (+ (:x tr) 180) (+ (:y tr) 20) 1280 800))))
-  (assert (= :act-save (:id (logic/toolbar-hit (+ (:x tr) 660) (+ (:y tr) 20) 1280 800))))
+  (assert (= :tool-stamp (:id (logic/toolbar-hit (+ (:x tr) 200) (+ (:y tr) 20) 1280 800))))
+  (assert (= :act-save (:id (logic/toolbar-hit (+ (:x tr) 710) (+ (:y tr) 20) 1280 800))))
   (assert (nil? (logic/toolbar-hit 10 10 1280 800))))
 
 ;; Preview fit-image & coordinate mapping
