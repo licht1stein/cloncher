@@ -82,7 +82,8 @@
                 (mapv (fn [r] (or (:edit r) (get-in r [:action :edit])
                                   (when-let [cmd (get-in r [:action :command])] (str ">" cmd)))) rows)
                 (or (:error view) "")
-                (ranking rows)])
+                (ranking rows)
+                (mapv :toggle rows)])
 
 (defn pick [view rows visible nested?]
   (if connected?

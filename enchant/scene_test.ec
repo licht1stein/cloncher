@@ -71,4 +71,20 @@
 
 (assert (find-text (checked (assoc picker :query ">>>ls")) "HISTORY"))
 (assert (find-text (checked (assoc-in picker [:message 13] "retry")) "retry"))
+
+;; Toggle pill affordance (on = primary track + right knob; off = outline track + left knob)
+(let [toggles (assoc (vec (repeat 12 nil)) 0 true 1 false)
+      commands (checked (assoc picker :message (conj (:message picker) toggles)))
+      tracks (filter #(and (= "box" (first %)) (= 30 (nth % 3)) (= 16 (nth % 4)) (= 8 (nth % 5))) commands)
+      knobs (filter #(and (= "box" (first %)) (= 12 (nth % 3)) (= 12 (nth % 4)) (= 6 (nth % 5))) commands)]
+  (assert (= 2 (count tracks)))
+  (assert (= 2 (count knobs)))
+  ;; matches is [1 0 3]: row 0 is off (index 1), row 1 is on (index 0)
+  (assert (< (nth (first knobs) 1) (nth (second knobs) 1))))
+
+;; All transient/live rows are shown without a 2-row cap
+(let [commands (checked (assoc picker :matches [0 1 2 3 4 5] :live-count 4 :pos 4))]
+  (doseq [i [0 1 2 3]]
+    (assert (find-text commands (str "item " i)))))
+
 (println "scene tests passed")

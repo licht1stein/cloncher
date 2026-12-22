@@ -1,12 +1,12 @@
 (ns camera-test (:require [camera-logic :as logic] [ec.str :as s]))
 
 ;; Size presets & clamping
-(assert (= 180 (logic/normalize-size "s")))
-(assert (= 240 (logic/normalize-size "Medium")))
-(assert (= 320 (logic/normalize-size "L")))
-(assert (= 120 (logic/normalize-size 40)))
+(assert (= 140 (logic/normalize-size "s")))
+(assert (= 140 (logic/normalize-size "Small")))
+(assert (= 280 (logic/normalize-size "L")))
+(assert (= 96 (logic/normalize-size 40)))
 (assert (= 480 (logic/normalize-size 900)))
-(assert (= 240 (logic/normalize-size nil)))
+(assert (= 140 (logic/normalize-size nil)))
 
 ;; Position clamping, window-corner snapping & drag math
 (assert (= [1644 804] (logic/default-pos 240 1920 1080)))
@@ -21,10 +21,12 @@
 ;; Right-click context menu items
 (let [menu (logic/context-menu-items [{:device "/dev/video0" :name "Laptop"}
                                       {:device "/dev/video2" :name "MX Brio"}]
-                                     "/dev/video2" 240)
+                                     "/dev/video2" 140)
       labels (mapv :label menu)]
   (assert (some #(= "Camera: MX Brio ✓" %) labels))
-  (assert (some #(= "Size: Medium (240px) ✓" %) labels))
+  (assert (some #(= "Size: Small (140px) ✓" %) labels))
+  (assert (some #(= "Size: Large (280px)" %) labels))
+  (assert (not-any? #(s/includes? % "Medium") labels))
   (assert (some #(= "Move: Bottom-Left" %) labels))
   (assert (some #(= "Hide talking head" %) labels)))
 
@@ -53,13 +55,27 @@
   (assert (s/includes? r "#b9d65b")))
 
 ;; CLI parsing
-(assert (= {:cmd "start" :device "/dev/video2" :size 320 :bounds {:x 10 :y 20 :w 600 :h 400}
+(assert (= {:cmd "start" :device "/dev/video2" :size 280 :bounds {:x 10 :y 20 :w 600 :h 400}
             :corner :top-right :edn? false :test? true :auto? true :arg nil}
            (logic/parse-args ["start" "-d" "/dev/video2" "--size" "L" "--bounds" "10,20 600x400"
                               "--corner" "top-right" "--test" "--auto"])))
 (assert (= {:cmd "resize" :device nil :size nil :bounds nil :corner nil
             :edn? false :test? false :auto? false :arg "L"}
            (logic/parse-args ["resize" "L"])))
+
+;; Stream diameter & zero-restart resize invariants
+(assert (= 280 (logic/stream-diameter 1.0)))
+(assert (= 420 (logic/stream-diameter 1.5)))
+(assert (= 560 (logic/stream-diameter 2.0)))
+(assert (= 560 (logic/stream-diameter 3.0)))
+(assert (not (logic/needs-stream-restart? "/dev/video0" 420 "/dev/video0" 420)))
+(assert (logic/needs-stream-restart? "/dev/video0" 420 "/dev/video2" 420))
+(assert (logic/needs-stream-restart? "/dev/video0" 420 "/dev/video0" 560))
+(let [p1 (logic/gen-paths "/tmp/w" 1)
+      p2 (logic/gen-paths "/tmp/w" 2)]
+  (assert (not= (:frame p1) (:frame p2)))
+  (assert (not= (:pid p1) (:pid p2)))
+  (assert (not= (:err p1) (:err p2))))
 
 ;; Camera error diagnostics (busy / permission / disconnected)
 (assert (= "Camera /dev/video0 is busy (in use by another app)."

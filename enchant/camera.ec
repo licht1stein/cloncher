@@ -39,11 +39,25 @@
 (defn- running? []
   (pid-alive? (read-pid (pid-file))))
 
+(defn- stop-pid-cleanly! [pid]
+  (when (pid-alive? pid)
+    (ec.sys/cmd "kill" ["-TERM" (str pid)])
+    (loop [i 0]
+      (when (and (< i 20) (pid-alive? pid))
+        (ec.sys/sleep-ms 25)
+        (recur (inc i))))
+    (when (pid-alive? pid)
+      (ec.sys/cmd "kill" ["-KILL" (str pid)])
+      (loop [i 0]
+        (when (and (< i 12) (pid-alive? pid))
+          (ec.sys/sleep-ms 25)
+          (recur (inc i)))))))
+
 (defn- stop-camera! []
   (when-let [fpid (read-pid (ff-pid-file))]
-    (when (pid-alive? fpid) (ec.sys/cmd "kill" ["-TERM" (str fpid)])))
+    (stop-pid-cleanly! fpid))
   (when-let [pid (read-pid (pid-file))]
-    (when (pid-alive? pid) (ec.sys/cmd "kill" ["-TERM" (str pid)])))
+    (stop-pid-cleanly! pid))
   (ec.sys/cmd "rm" ["-f" (pid-file) (ff-pid-file) (auto-flag-file)]))
 
 (defn- notify! [msg]
@@ -199,10 +213,6 @@
                                 (logic/corner-pos {:x 0 :y 0 :w out-w :h out-h} sz active-corner 36 out-w out-h)
                                 :else [48 48])
           work (str (runtime-dir) "/cloncher-cam-" (ec.core.time/monotonic-time :nanosecond))
-          mask-path (str work "/mask.png")
-          ring-path (str work "/ring.png")
-          frame-path (str work "/frame.bgra")
-          err-path (str work "/ffmpeg.log")
           ring-color (get scene/colors "primary" "#b9d65b")
           c (connect-wl!)]
       (ec.io.files/mkdir-p work)
@@ -229,7 +239,7 @@
                           :surface surface :layer layer :vp viewport :cursor-mgr cursor-mgr
                           :device dev :mx init-x :my init-y :size sz :corner active-corner
                           :bounds bounds :out-w out-w :out-h out-h
-                          :phys-d nil :ff-started? false :live-bufs #{}})
+                          :gen 0 :paths nil :stream-dev nil :phys-d nil :ff-started? false :live-bufs #{}})
           (send! c compositor 0 [surface])
           (send! c shell 0 (into [layer surface 0 3] (ec.wl/pack-str "cloncher-camera")))
           (send! c layer 1 [5])
@@ -244,23 +254,38 @@
               (swap! c assoc :fraction fid)))
           (send! c surface 6 [])
           (let [boot-stream!
-                (fn [sc cur-sz cur-dev force?]
-                  (let [d (max 64 (int (+ 0.5 (* (double sc) (double cur-sz)))))]
-                    (when (or force? (not= d (:phys-d @c)))
+                (fn [sc cur-dev]
+                  (let [d (logic/stream-diameter sc)
+                        st @c]
+                    (when (logic/needs-stream-restart? (:stream-dev st) (:phys-d st) cur-dev d)
+                      (when-let [old-paths (:paths st)]
+                        (when-let [fpid (read-pid (:pid old-paths))]
+                          (stop-pid-cleanly! fpid)))
                       (when-let [fpid (read-pid (ff-pid-file))]
-                        (when (pid-alive? fpid) (ec.sys/cmd "kill" ["-TERM" (str fpid)])))
-                      (ec.sys/cmd "rm" ["-f" frame-path err-path (ff-pid-file)])
-                      (ec.sys/cmd "magick" (logic/mask-magick-args d mask-path))
-                      (ec.sys/cmd "magick" (logic/ring-magick-args d ring-color ring-path))
-                      (start-ffmpeg!
-                        (logic/ffmpeg-stream-args {:device cur-dev :d d :fps 24
-                                                   :mask-path mask-path :ring-path ring-path
-                                                   :frame-path frame-path :test? test?})
-                        (ff-pid-file)
-                        err-path)
-                      (swap! c assoc :phys-d d :ff-started? true :ff-started-at (ec.core.time/monotonic)))))
+                        (stop-pid-cleanly! fpid))
+                      (let [next-gen (inc (:gen st))
+                            paths (logic/gen-paths work next-gen)]
+                        (ec.sys/cmd "magick" (logic/mask-magick-args d (:mask paths)))
+                        (ec.sys/cmd "magick" (logic/ring-magick-args d ring-color (:ring paths)))
+                        (start-ffmpeg!
+                          (logic/ffmpeg-stream-args {:device cur-dev :d d :fps 24
+                                                     :mask-path (:mask paths) :ring-path (:ring paths)
+                                                     :frame-path (:frame paths) :test? test?})
+                          (:pid paths)
+                          (:err paths))
+                        ;; Mirror latest ffmpeg PID for external `camera stop`
+                        (loop [i 0]
+                          (if (ec.io.files/file? (:pid paths))
+                            (ec.io.files/write (ff-pid-file) (slurp (:pid paths)))
+                            (when (< i 20)
+                              (ec.sys/sleep-ms 15)
+                              (recur (inc i)))))
+                        (swap! c assoc :gen next-gen :paths paths :stream-dev cur-dev
+                                 :phys-d d :ff-started? true :ff-started-at (ec.core.time/monotonic))))))
                 move-to!
                 (fn [nx ny cur-sz cur-corner cur-dev]
+                  ;; Invariant: wp_viewport destination always matches layer size on every commit
+                  (send! c viewport 2 [cur-sz cur-sz])
                   (send! c layer 0 [cur-sz cur-sz])
                   (send! c layer 3 [ny 0 0 nx])
                   (send! c surface 6 [])
@@ -271,25 +296,28 @@
               (let [st @c]
                 (when-not (:closed? st)
                   (when (and (:configured? st) (not (:ff-started? st)))
-                    (boot-stream! (:scale st) (:size st) (:device st) false))
+                    (boot-stream! (:scale st) (:device st)))
                   (let [now (ec.core.time/monotonic)
                         st @c
                         d (:phys-d st)
+                        paths (:paths st)
                         cur-sz (:size st)
-                        fpid (read-pid (ff-pid-file))
+                        fpid (when paths (read-pid (:pid paths)))
                         ff-dead? (and (:ff-started? st)
-                                      (>= (- now (or (:ff-started-at st) now)) 350)
+                                      (>= (- now (or (:ff-started-at st) now)) 800)
                                       (or (and fpid (not (pid-alive? fpid)))
-                                          (and (not fpid) (>= (- now (or (:ff-started-at st) now)) 1500))))]
+                                          (and (not fpid) (>= (- now (or (:ff-started-at st) now)) 2000))))]
                     (if ff-dead?
-                      (let [err-txt (if (ec.io.files/file? err-path) (try (slurp err-path) (catch _ "")) "")
+                      (let [err-p (:err paths)
+                            err-txt (if (and err-p (ec.io.files/file? err-p)) (try (slurp err-p) (catch _ "")) "")
                             msg (logic/diagnose-ffmpeg-error (:device st) err-txt)]
                         (notify! msg)
                         (println msg)
                         (swap! c assoc :closed? true))
-                      (let [next-frame
-                            (if (and d (>= (- now last-frame) 36) (ec.io.files/file? frame-path))
-                              (let [raw (try (ec.io.files/read frame-path) (catch _ nil))]
+                      (let [frame-p (:frame paths)
+                            next-frame
+                            (if (and d frame-p (>= (- now last-frame) 36) (ec.io.files/file? frame-p))
+                              (let [raw (try (ec.io.files/read frame-p) (catch _ nil))]
                                 (if (and raw (= (ec.data.bytes/size raw) (* d d 4)))
                                   (let [buf (upload-frame! c raw d)]
                                     (send! c viewport 2 [cur-sz cur-sz])
@@ -322,7 +350,7 @@
                                 (let [sc (/ (double (first words)) 120.0)]
                                   (swap! c assoc :scale sc)
                                   (when (:configured? @c)
-                                    (boot-stream! sc (:size @c) (:device @c) false)))
+                                    (boot-stream! sc (:device @c))))
 
                                 (and (= obj (:seat st)) (zero? op))
                                 (when (and (pos? (bit-and (first words) 1)) (not (:pointer st)))
@@ -345,11 +373,12 @@
                                   2 (let [px (quot (signed (nth words 1)) 256)
                                           py (quot (signed (nth words 2)) 256)]
                                       (if-let [grab (:grab st)]
-                                        (let [[nx ny] (logic/drag-pos [(:mx st) (:my st)] grab [px py]
+                                        (let [[nx ny] (logic/drag-pos (:origin grab) (:pt grab) [px py]
                                                                       (:size st) (:out-w st) (:out-h st))]
-                                          (send! c (:layer st) 3 [ny 0 0 nx])
-                                          (send! c (:surface st) 6 [])
-                                          (swap! c assoc :mx nx :my ny :ptr [px py]))
+                                          (when (or (not= nx (:mx st)) (not= ny (:my st)))
+                                            (send! c (:layer st) 3 [ny 0 0 nx])
+                                            (send! c (:surface st) 6 [])
+                                            (swap! c assoc :mx nx :my ny)))
                                         (swap! c assoc :ptr [px py])))
                                   3 (let [btn (nth words 2) down (nth words 3)]
                                       (cond
@@ -363,18 +392,19 @@
                                                             pad (if (:bounds s2) 16 36)
                                                             [nx ny] (logic/corner-pos rect (:size s2) (:value choice) pad (:out-w s2) (:out-h s2))]
                                                         (move-to! nx ny (:size s2) (:value choice) (:device s2)))
+                                              ;; Resize uses GPU viewport scaling — NEVER restarts ffmpeg or touches /dev/videoN!
                                               :size (let [nsz (:value choice)
                                                           [nx ny] (logic/clamp-pos (:mx s2) (:my s2) nsz (:out-w s2) (:out-h s2))]
-                                                      (move-to! nx ny nsz (:corner s2) (:device s2))
-                                                      (boot-stream! (:scale s2) nsz (:device s2) true))
+                                                      (move-to! nx ny nsz (:corner s2) (:device s2)))
                                               :camera (let [ndev (:value choice)]
                                                         (move-to! (:mx s2) (:my s2) (:size s2) (:corner s2) ndev)
-                                                        (boot-stream! (:scale s2) (:size s2) ndev true))
+                                                        (boot-stream! (:scale s2) ndev))
                                               nil)))
 
-                                        ;; Left-click drag anywhere
+                                        ;; Left-click drag anywhere (relative to grab origin)
                                         (and (= btn 272) (= down 1))
-                                        (swap! c assoc :grab (or (:ptr st) [0 0]))
+                                        (swap! c assoc :grab {:pt (or (:ptr st) [0 0])
+                                                              :origin [(:mx st) (:my st)]})
 
                                         (and (= btn 272) (zero? down) (:grab st))
                                         (do (when-not (:bounds st)

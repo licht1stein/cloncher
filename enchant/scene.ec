@@ -104,6 +104,7 @@
         previous (get-in message [8 prior])
         network (get-in message [14 index 4])
         ranking (get-in message [14 prior])
+        toggle (get-in message [15 index])
         divider (and prior (or (and app (not (get previous 6)))
                                (and (get ranking 1) (not (get-in message [14 index 1])))
                                (not= (boolean network) (boolean (get ranking 4)))))
@@ -119,35 +120,46 @@
         suffix (when (s/starts-with? code prefix) (subs code (count prefix)))
         preview (preview-path state)
         edge (if preview 362 626)
-        sub-width (min (if preview 96 288) (* 8 (count (seq subtitle))))
-        left (- edge 40 sub-width)
+        toggle? (some? toggle)
+        sw-w 30
+        sw-x (- edge 34 sw-w)
+        right-pad (if toggle? (+ 44 sw-w) 40)
+        sub-width (min (if preview 96 (if toggle? 220 288)) (* 8 (count (seq subtitle))))
+        left (- edge right-pad sub-width)
         background (if selected (conj commands (box 6 top (+ edge 2) height 5 (color "terminal_selection_bg")))
-                       commands)]
+                       commands)
+        switch-cmds (when toggle?
+                      (if toggle
+                        [(box sw-x (- mid 8) sw-w 16 8 (color "primary"))
+                         (box (+ sw-x 16) (- mid 6) 12 12 6 (color "on_primary"))]
+                        [(box sw-x (- mid 8) sw-w 16 8 (color "outline_variant"))
+                         (box (inc sw-x) (- mid 7) (- sw-w 2) 14 7
+                              (color (if selected "terminal_selection_bg" "surface_container_low")))
+                         (box (+ sw-x 2) (- mid 6) 12 12 6 (color "terminal_bright_black"))]))]
     [(+ top height)
      (into (if (and app (not busy)) (into background (app-icon icon label mid selected)) background)
-           (remove nil?
-             [(when divider (box 14 (+ y 6) (- edge 14) 1 0 (str (color "outline_variant") "ab")))
-              (cond busy ["spinner" 28 mid 6 2 0 (color "primary")]
-                    (and (not app) (seq icon))
-                    (text (if emoji 14 21) (- mid (if emoji 17 11)) 32 (if emoji 26 16) "primary" icon))
-              (text 53 (- mid 9) (- left 62) 13
-                    (cond (= network "connected") "primary"
-                          selected "terminal_selection_fg" :else "terminal_foreground")
-                    (or busy label (get-in message [3 index])))
-              (when (seq subtitle) (text left (- mid 9) (+ sub-width 2) 13 "terminal_bright_black" subtitle))
-              (when (seq suffix)
-                (let [w (min 32 (+ 2 (* 6 (count (seq suffix)))))]
-                  (text (- edge w) (- mid 7) w 10 "terminal_bright_black" suffix)))]))
+           (concat
+             (remove nil?
+               [(when divider (box 14 (+ y 6) (- edge 14) 1 0 (str (color "outline_variant") "ab")))
+                (cond busy ["spinner" 28 mid 6 2 0 (color "primary")]
+                      (and (not app) (seq icon))
+                      (text (if emoji 14 21) (- mid (if emoji 17 11)) 32 (if emoji 26 16) "primary" icon))
+                (text 53 (- mid 9) (- left 62) 13
+                      (cond (= network "connected") "primary"
+                            selected "terminal_selection_fg" :else "terminal_foreground")
+                      (or busy label (get-in message [3 index])))
+                (when (seq subtitle) (text left (- mid 9) (+ sub-width 2) 13 "terminal_bright_black" subtitle))
+                (when (seq suffix)
+                  (let [w (min 32 (+ 2 (* 6 (count (seq suffix)))))]
+                    (text (- edge w) (- mid 7) w 10 "terminal_bright_black" suffix)))])
+             switch-cmds))
      (conj hits [top (+ top height) i])]))
 
 (defn- layout [{:keys [matches pos live-count message query pending] :as state}]
-  ;; Keep the whole main menu visible, including during the first key's
-  ;; pending frame. Only search results and submenus use a nine-row page.
-  ;; Keep the two nearest actions visible; Up scrolls through older ones.
+  ;; Keep the whole main menu and all active transient/live rows visible.
+  ;; Only search results and submenus use a nine-row page.
   (let [n (count matches) live (or live-count 0) pos (or pos 0)
-        first-live (max 0 (min (- live 2) pos))
-        [end actions hits] (reduce (partial row state) [6 [] []]
-                                   (range first-live (min live (+ first-live 2))))
+        [end actions hits] (reduce (partial row state) [6 [] []] (range 0 live))
         extra (if (pos? live) (+ end 6) 0)
         above (if (pos? live)
                 (conj actions (box 14 (dec extra) 612 1 0 (str (color "outline_variant") "ab")))

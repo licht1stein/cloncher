@@ -5,12 +5,11 @@
 ;; right-click menu options, camera discovery, and ffmpeg circular stream args.
 
 (def size-presets
-  {"s" 180 "small" 180
-   "m" 240 "medium" 240
-   "l" 320 "large" 320})
+  {"s" 140 "small" 140
+   "l" 280 "large" 280})
 
-(def default-size 240)
-(def min-size 120)
+(def default-size 140)
+(def min-size 96)
 (def max-size 480)
 
 (def corners
@@ -103,7 +102,7 @@
                            (let [mark (if (= px active-size) " ✓" "")]
                              {:label (str "Size: " lbl " (" px "px)" mark)
                               :action :size :value px}))
-                         [["Small" 180] ["Medium" 240] ["Large" 320]])
+                         [["Small" 140] ["Large" 280]])
         corner-items [{:label "Move: Bottom-Right" :action :corner :value :bottom-right}
                       {:label "Move: Bottom-Left"  :action :corner :value :bottom-left}
                       {:label "Move: Top-Right"    :action :corner :value :top-right}
@@ -153,6 +152,28 @@
                   "-vcodec" "rawvideo" "-pix_fmt" "bgra"
                   "-f" "image2" "-update" "1" "-atomic_writing" "1" "-y"
                   frame-path]))))
+
+(defn stream-diameter
+  "Fixed physical capture diameter for the display scale (sized for Large = 280px).
+   Independent of Small/Large logical size so resizing uses zero-restart GPU scaling."
+  [scale]
+  (let [sc (max 1.0 (double (or scale 1.0)))]
+    (max 280 (min 560 (int (+ 0.5 (* sc 280.0)))))))
+
+(defn needs-stream-restart?
+  "A stream restart is only needed when the camera device or capture diameter changes,
+   never when toggling logical Small/Large size."
+  [cur-dev cur-d next-dev next-d]
+  (or (not= cur-dev next-dev) (not= cur-d next-d)))
+
+(defn gen-paths
+  "Unique per-generation paths so a dying ffmpeg can never clobber a newer generation."
+  [work gen]
+  {:mask  (str work "/mask-" gen ".png")
+   :ring  (str work "/ring-" gen ".png")
+   :frame (str work "/frame-" gen ".bgra")
+   :pid   (str work "/ff-" gen ".pid")
+   :err   (str work "/err-" gen ".log")})
 
 (defn diagnose-ffmpeg-error
   "Return a clear human-readable message when ffmpeg fails to open a camera."

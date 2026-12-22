@@ -484,13 +484,11 @@
         "toggle-mic"
         (let [next-p (assoc prefs :mic? (not (:mic? prefs)))]
           (save-prefs! next-p)
-          (notify! (str "Recording microphone: " (if (:mic? next-p) "On" "Off")))
           0)
 
         "toggle-camera"
         (let [next-p (assoc prefs :camera? (not (:camera? prefs)))]
           (save-prefs! next-p)
-          (notify! (str "Recording talking head: " (if (:camera? next-p) "On" "Off")))
           0)
 
         "waybar"

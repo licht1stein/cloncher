@@ -4,13 +4,22 @@
 
 Write all code in Enchant, including tests, scripts, build tools, and helpers. Do not add code in any other language, even inline or in existing files.
 
+## Logic-driven development
+
+Use logic-driven development for every feature and bug fix:
+
+- State the invariants, state-machine laws, and failure modes explicitly before writing or changing code.
+- Keep core logic in pure Enchant modules (`*_logic.ec`, `matching.ec`, `scene.ec`, etc.) separated from Wayland/process side effects so laws are directly testable and verifiable.
+- Verify every change with:
+  - Unit tests (`ec run -I enchant enchant/*_test.ec`)
+  - `ec check enchant` (0 errors)
+  - `ec lint enchant` (0 findings)
+  - `ec verify --deep --strict enchant` (0 witnesses, 0 base-warnings)
+  - Live nested-Niri E2E verification for Wayland overlay/UI changes.
+- Use `ec mcp` (`verify`, `inspect`, `change`, `repl`, `wand`) when available, and distinguish what formal checks prove from what runtime E2E tests demonstrate.
+
 ## Interactive development
 
-The README's [Develop in the open window](README.md#develop-in-the-open-window) section is the reference for `jolt dev`, `jolt eval`, and the `cloncher.dev` helpers. These notes cover what an agent shell needs on top of it.
-
-- Run every `jolt` command through the Nix shell: `direnv exec . jolt …`. Agent shells don't load `.envrc`, and without the pinned Mesa the window never draws.
-- Only one dev window runs at a time: `jolt dev` exits with status 1 when `.nrepl-port` points at a live nREPL. Reuse the running window with `direnv exec . jolt eval desktop --ns user -e '(cloncher.dev/reload!)'`.
-- `jolt dev` blocks until the window closes. Start it as a background service, ready on the log line `Cloncher Dev nREPL on`.
-- Bring the window to the user with `niri msg action focus-window --id <id>`, using the ID from `niri msg windows`.
-- `(cloncher.dev/screenshot!)` returns the absolute path of a PNG under `.dev/screenshots/`. Read that file to see the window.
-- To stop, kill both the `jolt dev` parent and its `jolt -Srepro -M:dev` child, then confirm `Cloncher Dev` is gone from `niri msg windows`.
+- Run the pure-Enchant Surface + Wand dev studio with `ec run -I enchant enchant/studio.ec` (`http://127.0.0.1:4180`).
+- Connect to live Wand feedback pins via `ec mcp` (`wand`) or watch for new comments with `ec run -I enchant enchant/wand_watch.ec`.
+- Rebuild native binaries with `enchant/build` (or `ec build -I enchant -o target/enchant/<name> enchant/<name>_main.ec`).

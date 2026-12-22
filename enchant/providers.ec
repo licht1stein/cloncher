@@ -410,13 +410,15 @@
             (assoc (row "Record region" [script "region"]) :icon "󱂬" :subtitle hint)
             (assoc (row "Record window" [script "window"]) :icon "󰖯" :subtitle hint)
             (assoc (row "Record audio only" [script "audio"]) :icon "󰍬" :subtitle "mic + speakers")
-            (assoc (row (str "Microphone: " (if mic? "On" "Off")) [script "toggle-mic"])
-                   :icon (if mic? "󰍬" "󰍭") :subtitle "toggle audio for recordings")
-            (assoc (row (str "Talking head: " (if cam? "On" "Off")) [script "toggle-camera"])
-                   :icon "󰖠" :subtitle "toggle webcam bubble for recordings")]
+            (assoc (row "Microphone" [script "toggle-mic"])
+                   :icon (if mic? "󰍬" "󰍭") :subtitle (if mic? "on" "off")
+                   :toggle mic? :refresh :current :section 1)
+            (assoc (row "Talking head" [script "toggle-camera"])
+                   :icon "󰖠" :subtitle (if cam? "on" "off")
+                   :toggle cam? :refresh :current :section 1)]
            (when (and cam (not (:running cam-st)))
              [(assoc (row "Show talking head" [cam "toggle"])
-                     :icon "󰖠" :subtitle "drag anywhere · right-click for camera/size/side")])))))
+                     :icon "󰖠" :subtitle "drag anywhere · right-click for menu" :section 2)])))))
 
 (defn- format-key [key]
   (reduce (fn [s [from to]] (ec.str/replace s from to)) key
