@@ -145,27 +145,32 @@
 (def badge-h 28)
 
 (defn- draw-size-badge! [c x y w h cw]
-  (let [{:keys [badge-layer scale]} @c
-        sc (max 1.0 (double (or scale 1.0)))
-        pw (px sc badge-w)
-        ph (px sc badge-h)
-        bg (str (get scene/colors "terminal_background" "#0a1512") "ee")
-        primary (get scene/colors "primary" "#b9d65b")
-        fg (get scene/colors "terminal_foreground" "#dae5df")
-        label (str w "×" h)
+  (let [{:keys [badge-layer badge-buf badge-at scale]} @c
+        now (ec.core.time/monotonic)
         bx (min (max 4 (- cw badge-w 4)) x)
-        by (if (>= y (+ badge-h 8)) (- y badge-h 6) (+ y 6))
-        [raw rc] (ec.sys/cmd "magick"
-                             ["-size" (str pw "x" ph) "xc:none"
-                              "-fill" bg "-stroke" primary "-strokewidth" (str (max 1 (px sc 1)))
-                              "-draw" (str "roundrectangle 1,1 " (- pw 2) "," (- ph 2) " " (px sc 7) "," (px sc 7))
-                              "-font" ui-font "-pointsize" (str (max 11 (px sc 12)))
-                              "-fill" fg "-stroke" "none" "-gravity" "Center"
-                              "-annotate" "+0+0" label
-                              "-depth" "8" "bgra:-"])]
-    (when (and (zero? rc) (= (ec.data.bytes/size raw) (* pw ph 4)))
-      (let [buf (upload-raw-buffer! c raw pw ph (* pw 4) 0)]
-        (place-rect! c badge-layer buf bx by badge-w badge-h)))))
+        by (if (>= y (+ badge-h 8)) (- y badge-h 6) (+ y 6))]
+    ;; Reposition existing badge at 120fps; only re-render text via magick every ~90ms
+    (if (and badge-buf (< (- now (or badge-at 0)) 90))
+      (place-rect! c badge-layer badge-buf bx by badge-w badge-h)
+      (let [sc (max 1.0 (double (or scale 1.0)))
+            pw (px sc badge-w)
+            ph (px sc badge-h)
+            bg (str (get scene/colors "terminal_background" "#0a1512") "ee")
+            primary (get scene/colors "primary" "#b9d65b")
+            fg (get scene/colors "terminal_foreground" "#dae5df")
+            label (str w "×" h)
+            [raw rc] (ec.sys/cmd "magick"
+                                 ["-size" (str pw "x" ph) "xc:none"
+                                  "-fill" bg "-stroke" primary "-strokewidth" (str (max 1 (px sc 1)))
+                                  "-draw" (str "roundrectangle 1,1 " (- pw 2) "," (- ph 2) " " (px sc 7) "," (px sc 7))
+                                  "-font" ui-font "-pointsize" (str (max 11 (px sc 12)))
+                                  "-fill" fg "-stroke" "none" "-gravity" "Center"
+                                  "-annotate" "+0+0" label
+                                  "-depth" "8" "bgra:-"])]
+        (when (and (zero? rc) (= (ec.data.bytes/size raw) (* pw ph 4)))
+          (let [buf (upload-raw-buffer! c raw pw ph (* pw 4) 0)]
+            (swap! c assoc :badge-buf buf :badge-at now)
+            (place-rect! c badge-layer buf bx by badge-w badge-h)))))))
 
 (defn- draw-selection! [c]
   (let [{:keys [canvas anchor current surface vp clear-buf dim-buf border-buf masks borders badge-layer]} @c
@@ -491,7 +496,8 @@
     (when (and (zero? rc) (= (ec.data.bytes/size raw) (* pw ph 4)))
       (let [buf (upload-raw-buffer! c raw pw ph (* pw 4) 0)
             tr (logic/toolbar-rect cw ch)]
-        (place-rect! c toolbar-layer buf (:x tr) (:y tr) logic/toolbar-w logic/toolbar-h)))))
+        (place-rect! c toolbar-layer buf (:x tr) (:y tr) logic/toolbar-w logic/toolbar-h)
+        (swap! c assoc :toolbar-dirty? false)))))
 
 (defn- ensure-drag-layers! [c needed]
   (let [have (count (:drag-layers @c))]
@@ -506,13 +512,14 @@
         mapped (mapv #(logic/map-item-to-image % (:w img-rect) (:h img-rect) width height) items)
         baked (bake-bgra! capture mapped)
         buf (upload-raw-buffer! c baked width height stride format)]
-    (swap! c assoc :img-buf buf :needs-bake? false)))
+    (swap! c assoc :img-buf buf :needs-bake? false :base-dirty? true)))
 
 (defn- draw-annotate! [c capture]
   (when (:needs-bake? @c)
     (rebuild-preview-buffer! c capture))
   (let [{:keys [canvas img-rect img-buf img-layer frame-layers anchor current tool color-idx
-                surface vp dim-buf frame-buf color-bufs hl-bufs blur-buf]} @c
+                surface vp dim-buf frame-buf color-bufs hl-bufs blur-buf
+                base-dirty? toolbar-dirty?]} @c
         [cw ch] canvas
         {:keys [x y w h]} img-rect
         ;; Live 120fps drag rubber-band preview (zero magick during drag!)
@@ -551,25 +558,24 @@
           [])]
     (ensure-drag-layers! c (count drag-rects))
     (let [layers (:drag-layers @c)]
-      (send! c vp 2 [cw ch])
-      (send! c surface 1 [dim-buf 0 0])
-      (send! c surface 2 [0 0 cw ch])
-      ;; Subtle 1px frame around the previewed image
-      (place-rect! c (nth frame-layers 0) frame-buf (- x 1) (- y 1) (+ w 2) 1)
-      (place-rect! c (nth frame-layers 1) frame-buf (- x 1) (+ y h) (+ w 2) 1)
-      (place-rect! c (nth frame-layers 2) frame-buf (- x 1) y 1 h)
-      (place-rect! c (nth frame-layers 3) frame-buf (+ x w) y 1 h)
-      ;; Preview image (with all committed annotations baked in WYSIWYG)
-      (place-rect! c img-layer img-buf x y w h)
+      (when base-dirty?
+        (send! c vp 2 [cw ch])
+        (send! c surface 1 [dim-buf 0 0])
+        (send! c surface 2 [0 0 cw ch])
+        (place-rect! c (nth frame-layers 0) frame-buf (- x 1) (- y 1) (+ w 2) 1)
+        (place-rect! c (nth frame-layers 1) frame-buf (- x 1) (+ y h) (+ w 2) 1)
+        (place-rect! c (nth frame-layers 2) frame-buf (- x 1) y 1 h)
+        (place-rect! c (nth frame-layers 3) frame-buf (+ x w) y 1 h)
+        (place-rect! c img-layer img-buf x y w h))
       ;; Active drag overlay
       (doseq [i (range (count layers))]
         (if (< i (count drag-rects))
           (let [[buf rx ry rw rh] (nth drag-rects i)]
             (place-rect! c (nth layers i) buf rx ry rw rh))
           (place-rect! c (nth layers i) 0 0 0 0 0)))
-      (render-toolbar! c)
+      (when toolbar-dirty? (render-toolbar! c))
       (send! c surface 6 [])
-      (swap! c assoc :dirty false :last-draw (ec.core.time/monotonic)))))
+      (swap! c assoc :dirty false :base-dirty? false :last-draw (ec.core.time/monotonic)))))
 
 (defn annotate!
   "Display captured BGRA image in a fullscreen Wayland overlay with live annotation.
@@ -594,7 +600,7 @@
                         :surface surface :layer layer :viewporter vp :vp viewport
                         :cursor-mgr cursor-mgr :last-draw 0
                         :tool :arrow :color-idx 0 :items [] :drag-layers []
-                        :ctrl? false :needs-bake? false})
+                        :ctrl? false :needs-bake? false :base-dirty? true :toolbar-dirty? true})
         (send! c compositor 0 [surface])
         (send! c shell 0 (into [layer surface 0 3] (ec.wl/pack-str "cloncher-annotate")))
         (send! c layer 1 [15])
@@ -628,7 +634,8 @@
               undo! (fn []
                       (swap! c (fn [s]
                                  (if (seq (:items s))
-                                   (assoc s :items (pop (:items s)) :anchor nil :needs-bake? true :dirty true)
+                                   (assoc s :items (pop (:items s)) :anchor nil
+                                            :needs-bake? true :toolbar-dirty? true :dirty true)
                                    (assoc s :anchor nil :dirty true)))))]
           (loop []
             (let [st @c]
@@ -653,10 +660,12 @@
                             (let [[serial w h] words
                                   rect (logic/fit-image width height w h)]
                               (send! c obj 6 [serial])
-                              (swap! c assoc :canvas [w h] :img-rect rect :dirty true)))
+                              (swap! c assoc :canvas [w h] :img-rect rect
+                                       :base-dirty? true :toolbar-dirty? true :dirty true)))
 
                           (= obj (:fraction st))
-                          (swap! c assoc :scale (/ (double (first words)) 120.0) :dirty true)
+                          (swap! c assoc :scale (/ (double (first words)) 120.0)
+                                   :toolbar-dirty? true :dirty true)
 
                           (and (= obj (:seat st)) (zero? op))
                           (do (when (and (pos? (bit-and (first words) 2)) (not (:keyboard st)))
@@ -685,15 +694,15 @@
                                 (and ctrl? (= code 46)) (finish! :copy)                          ;; Ctrl+C
                                 (and ctrl? (= code 31)) (finish! :save)                          ;; Ctrl+S
                                 (or (and ctrl? (= code 44)) (= code 22)) (undo!)                 ;; Ctrl+Z / U
-                                (= code 30) (swap! c assoc :tool :arrow :dirty true)             ;; A
-                                (= code 19) (swap! c assoc :tool :rect :dirty true)              ;; R
-                                (= code 49) (swap! c assoc :tool :stamp :dirty true)             ;; N
-                                (= code 35) (swap! c assoc :tool :highlight :dirty true)         ;; H
-                                (= code 48) (swap! c assoc :tool :blur :dirty true)              ;; B
-                                (= code 2)  (swap! c assoc :color-idx 0 :dirty true)             ;; 1 Red
-                                (= code 3)  (swap! c assoc :color-idx 1 :dirty true)             ;; 2 Green
-                                (= code 4)  (swap! c assoc :color-idx 2 :dirty true)             ;; 3 Yellow
-                                (= code 5)  (swap! c assoc :color-idx 3 :dirty true)             ;; 4 Blue
+                                (= code 30) (swap! c assoc :tool :arrow :toolbar-dirty? true :dirty true)     ;; A
+                                (= code 19) (swap! c assoc :tool :rect :toolbar-dirty? true :dirty true)      ;; R
+                                (= code 49) (swap! c assoc :tool :stamp :toolbar-dirty? true :dirty true)     ;; N
+                                (= code 35) (swap! c assoc :tool :highlight :toolbar-dirty? true :dirty true) ;; H
+                                (= code 48) (swap! c assoc :tool :blur :toolbar-dirty? true :dirty true)      ;; B
+                                (= code 2)  (swap! c assoc :color-idx 0 :toolbar-dirty? true :dirty true)     ;; 1 Red
+                                (= code 3)  (swap! c assoc :color-idx 1 :toolbar-dirty? true :dirty true)     ;; 2 Green
+                                (= code 4)  (swap! c assoc :color-idx 2 :toolbar-dirty? true :dirty true)     ;; 3 Yellow
+                                (= code 5)  (swap! c assoc :color-idx 3 :toolbar-dirty? true :dirty true)     ;; 4 Blue
                                 :else nil)))
 
                           (= obj (:pointer st))
@@ -719,8 +728,8 @@
                                     (and (= btn 272) (= down 1))
                                     (if-let [hit (logic/toolbar-hit px py cw ch)]
                                       (case (:kind hit)
-                                        :tool   (swap! c assoc :tool (:tool hit) :dirty true)
-                                        :color  (swap! c assoc :color-idx (:idx hit) :dirty true)
+                                        :tool   (swap! c assoc :tool (:tool hit) :toolbar-dirty? true :dirty true)
+                                        :color  (swap! c assoc :color-idx (:idx hit) :toolbar-dirty? true :dirty true)
                                         :action (case (:action hit)
                                                   :undo   (undo!)
                                                   :copy   (finish! :copy)
@@ -736,7 +745,7 @@
                                                        (assoc s :items (conj (:items s)
                                                                              {:tool :stamp :x rx :y ry
                                                                               :n n :color-idx (:color-idx s)})
-                                                                :needs-bake? true :dirty true)))))
+                                                                :needs-bake? true :toolbar-dirty? true :dirty true)))))
                                         (swap! c assoc :anchor [rx ry] :dirty true)))
 
                                     (and (= btn 272) (zero? down) (:anchor st))
@@ -748,7 +757,7 @@
                                                               :items (conj (:items s)
                                                                            {:tool :arrow :from a :to cur
                                                                             :color-idx (:color-idx s)})
-                                                              :needs-bake? true :dirty true)
+                                                              :needs-bake? true :toolbar-dirty? true :dirty true)
                                                      (assoc s :anchor nil :dirty true))))
                                         (let [box (logic/normalize-box a cur w h)]
                                           (swap! c (fn [s]
@@ -757,7 +766,7 @@
                                                                 :items (conj (:items s)
                                                                              (assoc box :tool (:tool s)
                                                                                         :color-idx (:color-idx s)))
-                                                                :needs-bake? true :dirty true)
+                                                                :needs-bake? true :toolbar-dirty? true :dirty true)
                                                        (assoc s :anchor nil :dirty true)))))))))
                               nil))
 
