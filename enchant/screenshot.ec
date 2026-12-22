@@ -466,7 +466,7 @@
   "Composite annotations onto captured pixels and write lossless PNG to out-path."
   [capture annotations out-path]
   (let [{:keys [raw width height]} (normalize-to-bgra! capture)
-        draw-args (logic/magick-annotation-args annotations width height false)
+        draw-args (logic/magick-annotation-args annotations width height nil)
         args (vec (concat ["-size" (str width "x" height) "-depth" "8" "bgra:-"]
                           draw-args
                           ["-depth" "8" (str "png:" out-path)]))
@@ -500,26 +500,54 @@
         (swap! c update :drag-layers into extra)))))
 
 (defn- rebuild-ann-overlay! [c]
-  ;; Zero-stdin transparent overlay at logical display size (~3 MB vs 33 MB 4K).
-  (let [{:keys [items img-rect ann-layer]} @c
-        {:keys [x y w h]} img-rect]
+  ;; HiDPI physical-resolution transparent overlay; :blur reads cropped regions from tmpfs capture.
+  (let [{:keys [items img-rect ann-layer scale src-cap]} @c
+        {:keys [x y w h]} img-rect
+        sc (max 1.0 (double (or scale 1.0)))
+        pw (px sc w)
+        ph (px sc h)]
     (if (empty? items)
       (do (place-rect! c ann-layer 0 0 0 0 0)
           (swap! c assoc :needs-bake? false))
-      (let [mapped (mapv #(logic/map-item-to-image % w h w h) items)
-            draw-args (logic/magick-annotation-args mapped w h true)
-            args (vec (concat ["-size" (str w "x" h) "xc:none"]
+      (let [mapped (mapv #(logic/map-item-to-image % w h pw ph) items)
+            draw-args (logic/magick-annotation-args mapped pw ph src-cap)
+            args (vec (concat ["-size" (str pw "x" ph) "xc:none"]
                               draw-args
                               ["-depth" "8" "bgra:-"]))
             [raw rc] (ec.sys/cmd "magick" args)]
-        (when (and (zero? rc) (= (ec.data.bytes/size raw) (* w h 4)))
-          (let [buf (upload-raw-buffer! c raw w h (* w 4) 0)]
+        (when (and (zero? rc) (= (ec.data.bytes/size raw) (* pw ph 4)))
+          (let [buf (upload-raw-buffer! c raw pw ph (* pw 4) 0)]
             (place-rect! c ann-layer buf x y w h)))
         (swap! c assoc :needs-bake? false)))))
+
+(defn- unscale [n sc]
+  (let [d (double sc)]
+    (if (not= d 0) (int (+ 0.5 (/ (double n) d))) n)))
+
+(defn- render-text-edit! [c]
+  (let [{:keys [text-edit text-layer img-rect scale]} @c]
+    (if-not text-edit
+      (do (place-rect! c text-layer 0 0 0 0 0)
+          (swap! c assoc :text-dirty? false))
+      (let [{:keys [x y w h]} img-rect
+            sc (max 1.0 (double (or scale 1.0)))
+            dim (max (px sc w) (px sc h))
+            color (:hex (nth logic/palette (:color-idx text-edit)))
+            {:keys [args pad] bw :w bh :h} (logic/text-edit-magick-args (:text text-edit) color dim)
+            [raw rc] (ec.sys/cmd "magick" args)]
+        (when (and (zero? rc) (= (ec.data.bytes/size raw) (* bw bh 4)))
+          (let [buf (upload-raw-buffer! c raw bw bh (* bw 4) 0)
+                lw (max 1 (unscale bw sc))
+                lh (max 1 (unscale bh sc))
+                lpad (unscale pad sc)]
+            (place-rect! c text-layer buf (- (+ x (:x text-edit)) lpad) (- (+ y (:y text-edit)) lpad) lw lh)))
+        (swap! c assoc :text-dirty? false)))))
 
 (defn- draw-annotate! [c]
   (when (:needs-bake? @c)
     (rebuild-ann-overlay! c))
+  (when (:text-dirty? @c)
+    (render-text-edit! c))
   (let [{:keys [canvas img-rect img-buf img-layer frame-layers anchor current tool color-idx
                 surface vp dim-buf frame-buf color-bufs hl-bufs blur-buf
                 base-dirty? toolbar-dirty?]} @c
@@ -584,8 +612,11 @@
   "Display captured BGRA image in a fullscreen Wayland overlay with live annotation.
    Returns {:action :copy|:save :annotations [...]} or nil if cancelled."
   [{:keys [raw width height stride format] :as capture}]
-  (let [c (connect-wl!)]
+  (let [c (connect-wl!)
+        cap-path (str (or (ec.sys/env "XDG_RUNTIME_DIR") "/tmp")
+                      "/cloncher-cap-" (ec.core.time/monotonic-time :nanosecond) ".bgra")]
     (try
+      (ec.io.files/write cap-path raw)
       (discover-globals! c)
       (let [compositor (bind! c "wl_compositor" 6)
             shm (bind! c "wl_shm" 1)
@@ -602,8 +633,11 @@
         (swap! c merge {:compositor compositor :wl-shm shm :sub sub :shell shell :seat seat
                         :surface surface :layer layer :viewporter vp :vp viewport
                         :cursor-mgr cursor-mgr :last-draw 0
+                        :src-cap {:path cap-path :w width :h height}
                         :tool :arrow :color-idx 0 :items [] :drag-layers []
-                        :ctrl? false :needs-bake? false :base-dirty? true :toolbar-dirty? true})
+                        :text-edit nil :text-dirty? false
+                        :ctrl? false :shift? false
+                        :needs-bake? false :base-dirty? true :toolbar-dirty? true})
         (send! c compositor 0 [surface])
         (send! c shell 0 (into [layer surface 0 3] (ec.wl/pack-str "cloncher-annotate")))
         (send! c layer 1 [15])
@@ -626,22 +660,42 @@
               frame-layers (vec (repeatedly 4 #(make-rect-layer! c surface)))
               img-layer (make-rect-layer! c surface)
               ann-layer (make-rect-layer! c surface)
+              text-layer (make-rect-layer! c surface)
               toolbar-layer (make-rect-layer! c surface)]
           (swap! c merge {:dim-buf dim-buf :frame-buf frame-buf :blur-buf blur-buf
                           :color-bufs color-bufs :hl-bufs hl-bufs
                           :img-buf img-buf :frame-layers frame-layers
-                          :img-layer img-layer :ann-layer ann-layer :toolbar-layer toolbar-layer}))
+                          :img-layer img-layer :ann-layer ann-layer
+                          :text-layer text-layer :toolbar-layer toolbar-layer}))
         (send! c surface 6 [])
-        (let [finish! (fn [action]
+        (let [commit-text! (fn []
+                             (swap! c (fn [s]
+                                        (if-let [te (:text-edit s)]
+                                          (if (seq (s/trim (:text te)))
+                                            (assoc s :text-edit nil :text-dirty? true
+                                                     :items (conj (:items s)
+                                                                  {:tool :text :x (:x te) :y (:y te)
+                                                                   :text (:text te) :color-idx (:color-idx te)})
+                                                     :needs-bake? true :toolbar-dirty? true :dirty true)
+                                            (assoc s :text-edit nil :text-dirty? true :dirty true))
+                                          s))))
+              finish! (fn [action]
+                        (commit-text!)
                         (let [st @c
                               {:keys [w h]} (:img-rect st)
                               mapped (mapv #(logic/map-item-to-image % w h width height) (:items st))]
                           (swap! c assoc :done true :result {:action action :annotations mapped})))
               undo! (fn []
                       (swap! c (fn [s]
-                                 (if (seq (:items s))
+                                 (cond
+                                   (:text-edit s)
+                                   (assoc s :text-edit nil :text-dirty? true :dirty true)
+
+                                   (seq (:items s))
                                    (assoc s :items (pop (:items s)) :anchor nil
                                             :needs-bake? true :toolbar-dirty? true :dirty true)
+
+                                   :else
                                    (assoc s :anchor nil :dirty true)))))]
           (loop []
             (let [st @c]
@@ -667,11 +721,17 @@
                                   rect (logic/fit-image width height w h)]
                               (send! c obj 6 [serial])
                               (swap! c assoc :canvas [w h] :img-rect rect
-                                       :base-dirty? true :toolbar-dirty? true :dirty true)))
+                                       :base-dirty? true :toolbar-dirty? true
+                                       :needs-bake? (boolean (seq (:items st)))
+                                       :text-dirty? (boolean (:text-edit st))
+                                       :dirty true)))
 
                           (= obj (:fraction st))
                           (swap! c assoc :scale (/ (double (first words)) 120.0)
-                                   :toolbar-dirty? true :dirty true)
+                                   :toolbar-dirty? true
+                                   :needs-bake? (boolean (seq (:items st)))
+                                   :text-dirty? (boolean (:text-edit st))
+                                   :dirty true)
 
                           (and (= obj (:seat st)) (zero? op))
                           (do (when (and (pos? (bit-and (first words) 2)) (not (:keyboard st)))
@@ -689,27 +749,54 @@
 
                           (and (= obj (:keyboard st)) (= op 4))
                           (let [mods (bit-or (nth words 1) (nth words 2))]
-                            (swap! c assoc :ctrl? (pos? (bit-and mods 4))))
+                            (swap! c assoc
+                                     :shift? (pos? (bit-and mods 1))
+                                     :ctrl? (pos? (bit-and mods 4))))
 
                           (and (= obj (:keyboard st)) (= op 3))
-                          (let [code (nth words 2) down (nth words 3) ctrl? (:ctrl? st)]
+                          (let [code (nth words 2) down (nth words 3)
+                                ctrl? (:ctrl? st) shift? (:shift? st)]
                             (when (= 1 down)
-                              (cond
-                                (= code 1)  (swap! c assoc :done true :result nil)               ;; Escape
-                                (= code 28) (finish! :save)                                      ;; Enter
-                                (and ctrl? (= code 46)) (finish! :copy)                          ;; Ctrl+C
-                                (and ctrl? (= code 31)) (finish! :save)                          ;; Ctrl+S
-                                (or (and ctrl? (= code 44)) (= code 22)) (undo!)                 ;; Ctrl+Z / U
-                                (= code 30) (swap! c assoc :tool :arrow :toolbar-dirty? true :dirty true)     ;; A
-                                (= code 19) (swap! c assoc :tool :rect :toolbar-dirty? true :dirty true)      ;; R
-                                (= code 49) (swap! c assoc :tool :stamp :toolbar-dirty? true :dirty true)     ;; N
-                                (= code 35) (swap! c assoc :tool :highlight :toolbar-dirty? true :dirty true) ;; H
-                                (= code 48) (swap! c assoc :tool :blur :toolbar-dirty? true :dirty true)      ;; B
-                                (= code 2)  (swap! c assoc :color-idx 0 :toolbar-dirty? true :dirty true)     ;; 1 Red
-                                (= code 3)  (swap! c assoc :color-idx 1 :toolbar-dirty? true :dirty true)     ;; 2 Green
-                                (= code 4)  (swap! c assoc :color-idx 2 :toolbar-dirty? true :dirty true)     ;; 3 Yellow
-                                (= code 5)  (swap! c assoc :color-idx 3 :toolbar-dirty? true :dirty true)     ;; 4 Blue
-                                :else nil)))
+                              (if (:text-edit st)
+                                (cond
+                                  (= code 1) (swap! c assoc :text-edit nil :text-dirty? true :dirty true) ;; Esc cancels edit
+                                  (and ctrl? (= code 46)) (finish! :copy)                                 ;; Ctrl+C
+                                  (and ctrl? (= code 31)) (finish! :save)                                 ;; Ctrl+S
+                                  (and (= code 28) shift?)
+                                  (swap! c (fn [s]
+                                             (assoc (update-in s [:text-edit :text] str "\n")
+                                                    :text-dirty? true :dirty true)))
+                                  (= code 28) (commit-text!)                                              ;; Enter commits
+                                  (= code 14)                                                             ;; Backspace
+                                  (swap! c (fn [s]
+                                             (let [t (get-in s [:text-edit :text] "")]
+                                               (if (pos? (count t))
+                                                 (assoc (assoc-in s [:text-edit :text] (subs t 0 (dec (count t))))
+                                                        :text-dirty? true :dirty true)
+                                                 s))))
+                                  (not ctrl?)
+                                  (when-let [ch (logic/evdev->char code shift?)]
+                                    (swap! c (fn [s]
+                                               (assoc (update-in s [:text-edit :text] str ch)
+                                                      :text-dirty? true :dirty true))))
+                                  :else nil)
+                                (cond
+                                  (= code 1)  (swap! c assoc :done true :result nil)               ;; Escape
+                                  (= code 28) (finish! :save)                                      ;; Enter
+                                  (and ctrl? (= code 46)) (finish! :copy)                          ;; Ctrl+C
+                                  (and ctrl? (= code 31)) (finish! :save)                          ;; Ctrl+S
+                                  (or (and ctrl? (= code 44)) (= code 22)) (undo!)                 ;; Ctrl+Z / U
+                                  (= code 30) (swap! c assoc :tool :arrow :toolbar-dirty? true :dirty true)     ;; A
+                                  (= code 19) (swap! c assoc :tool :rect :toolbar-dirty? true :dirty true)      ;; R
+                                  (= code 49) (swap! c assoc :tool :stamp :toolbar-dirty? true :dirty true)     ;; N
+                                  (= code 35) (swap! c assoc :tool :highlight :toolbar-dirty? true :dirty true) ;; H
+                                  (= code 48) (swap! c assoc :tool :blur :toolbar-dirty? true :dirty true)      ;; B
+                                  (= code 20) (swap! c assoc :tool :text :toolbar-dirty? true :dirty true)      ;; T
+                                  (= code 2)  (swap! c assoc :color-idx 0 :toolbar-dirty? true :dirty true)     ;; 1 Red
+                                  (= code 3)  (swap! c assoc :color-idx 1 :toolbar-dirty? true :dirty true)     ;; 2 Green
+                                  (= code 4)  (swap! c assoc :color-idx 2 :toolbar-dirty? true :dirty true)     ;; 3 Yellow
+                                  (= code 5)  (swap! c assoc :color-idx 3 :toolbar-dirty? true :dirty true)     ;; 4 Blue
+                                  :else nil))))
 
                           (= obj (:pointer st))
                           (let [{:keys [x y w h]} (or (:img-rect st) {:x 0 :y 0 :w 1 :h 1})
@@ -734,8 +821,14 @@
                                     (and (= btn 272) (= down 1))
                                     (if-let [hit (logic/toolbar-hit px py cw ch)]
                                       (case (:kind hit)
-                                        :tool   (swap! c assoc :tool (:tool hit) :toolbar-dirty? true :dirty true)
-                                        :color  (swap! c assoc :color-idx (:idx hit) :toolbar-dirty? true :dirty true)
+                                        :tool   (do (commit-text!)
+                                                    (swap! c assoc :tool (:tool hit) :toolbar-dirty? true :dirty true))
+                                        :color  (swap! c (fn [s]
+                                                           (let [s2 (assoc s :color-idx (:idx hit) :toolbar-dirty? true :dirty true)]
+                                                             (if (:text-edit s2)
+                                                               (assoc (assoc-in s2 [:text-edit :color-idx] (:idx hit))
+                                                                      :text-dirty? true)
+                                                               s2))))
                                         :action (case (:action hit)
                                                   :undo   (undo!)
                                                   :copy   (finish! :copy)
@@ -743,16 +836,25 @@
                                                   :cancel (swap! c assoc :done true :result nil)
                                                   nil)
                                         nil)
-                                      (if (= :stamp (:tool st))
-                                        ;; Single-click auto-increment stamp inside image bounds
-                                        (when (and (>= rx 0) (<= rx w) (>= ry 0) (<= ry h))
-                                          (swap! c (fn [s]
-                                                     (let [n (logic/next-stamp-number (:items s))]
-                                                       (assoc s :items (conj (:items s)
-                                                                             {:tool :stamp :x rx :y ry
-                                                                              :n n :color-idx (:color-idx s)})
-                                                                :needs-bake? true :toolbar-dirty? true :dirty true)))))
-                                        (swap! c assoc :anchor [rx ry] :dirty true)))
+                                      (do
+                                        (when (:text-edit st) (commit-text!))
+                                        (case (:tool st)
+                                          :stamp
+                                          (when (and (>= rx 0) (<= rx w) (>= ry 0) (<= ry h))
+                                            (swap! c (fn [s]
+                                                       (let [n (logic/next-stamp-number (:items s))]
+                                                         (assoc s :items (conj (:items s)
+                                                                               {:tool :stamp :x rx :y ry
+                                                                                :n n :color-idx (:color-idx s)})
+                                                                  :needs-bake? true :toolbar-dirty? true :dirty true)))))
+
+                                          :text
+                                          (when (and (>= rx 0) (<= rx w) (>= ry 0) (<= ry h))
+                                            (swap! c (fn [s]
+                                                       (assoc s :text-edit {:x rx :y ry :text "" :color-idx (:color-idx s)}
+                                                                :text-dirty? true :dirty true))))
+
+                                          (swap! c assoc :anchor [rx ry] :dirty true))))
 
                                     (and (= btn 272) (zero? down) (:anchor st))
                                     (let [a (:anchor st) cur [rx ry]]
@@ -779,6 +881,7 @@
                           :else nil))))
                   (recur)))))))
       (finally
+        (ec.sys/cmd "rm" ["-f" cap-path])
         (ec.wl/close-client (:fd @c))))))
 
 ;; ---- Window capture & post-capture delivery ----

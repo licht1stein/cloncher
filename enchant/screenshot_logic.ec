@@ -15,7 +15,7 @@
    {:key :yellow :name "Yellow" :hex "#f1fa8c" :argb 0xfff1fa8c :hl "\u0038\u0064\u0060\u0066"}
    {:key :blue   :name "Blue"   :hex "#8be9fd" :argb 0xff8be9fd :hl "\u0065\u005d\u0037\u0066"}])
 
-(def toolbar-w 792)
+(def toolbar-w 872)
 (def toolbar-h 46)
 
 ;; Clickable toolbar buttons in local toolbar coordinates [0..toolbar-w, 0..toolbar-h]
@@ -25,14 +25,15 @@
    {:id :tool-stamp     :kind :tool   :tool :stamp     :label "󰎤 #1"    :x 186 :y 7 :w 68 :h 32}
    {:id :tool-highlight :kind :tool   :tool :highlight :label "󰸱 Hi"    :x 260 :y 7 :w 62 :h 32}
    {:id :tool-blur      :kind :tool   :tool :blur      :label "󰂵 Blur"  :x 328 :y 7 :w 74 :h 32}
-   {:id :color-0        :kind :color  :idx 0                             :x 420 :y 11 :w 24 :h 24}
-   {:id :color-1        :kind :color  :idx 1                             :x 450 :y 11 :w 24 :h 24}
-   {:id :color-2        :kind :color  :idx 2                             :x 480 :y 11 :w 24 :h 24}
-   {:id :color-3        :kind :color  :idx 3                             :x 510 :y 11 :w 24 :h 24}
-   {:id :act-undo       :kind :action :action :undo    :label "󰕌 Undo"  :x 552 :y 7 :w 68 :h 32}
-   {:id :act-copy       :kind :action :action :copy    :label "󰆏 Copy"  :x 626 :y 7 :w 68 :h 32}
-   {:id :act-save       :kind :action :action :save    :label "󰆓 Save"  :x 700 :y 7 :w 68 :h 32}
-   {:id :act-cancel     :kind :action :action :cancel  :label "󰅖"       :x 772 :y 7 :w 14 :h 32}])
+   {:id :tool-text      :kind :tool   :tool :text      :label "󰊄 Text"  :x 408 :y 7 :w 74 :h 32}
+   {:id :color-0        :kind :color  :idx 0                             :x 500 :y 11 :w 24 :h 24}
+   {:id :color-1        :kind :color  :idx 1                             :x 530 :y 11 :w 24 :h 24}
+   {:id :color-2        :kind :color  :idx 2                             :x 560 :y 11 :w 24 :h 24}
+   {:id :color-3        :kind :color  :idx 3                             :x 590 :y 11 :w 24 :h 24}
+   {:id :act-undo       :kind :action :action :undo    :label "󰕌 Undo"  :x 632 :y 7 :w 68 :h 32}
+   {:id :act-copy       :kind :action :action :copy    :label "󰆏 Copy"  :x 706 :y 7 :w 68 :h 32}
+   {:id :act-save       :kind :action :action :save    :label "󰆓 Save"  :x 780 :y 7 :w 68 :h 32}
+   {:id :act-cancel     :kind :action :action :cancel  :label "󰅖"       :x 852 :y 7 :w 14 :h 32}])
 
 (defn toolbar-rect [cw ch]
   {:x (quot (- cw toolbar-w) 2)
@@ -128,6 +129,10 @@
       (let [[ix iy] (display->image-pt [(:x item) (:y item)] disp-w disp-h img-w img-h)]
         {:tool :stamp :color color :x ix :y iy :n (:n item)})
 
+      :text
+      (let [[ix iy] (display->image-pt [(:x item) (:y item)] disp-w disp-h img-w img-h)]
+        {:tool :text :color color :x ix :y iy :text (:text item)})
+
       (assoc (display->image-box item disp-w disp-h img-w img-h)
              :tool (:tool item) :color color))))
 
@@ -172,15 +177,94 @@
                (int (+ 0.5 (+ y1 (* (- y2 y1) t))))]))
           (range (inc steps)))))
 
+(def evdev-lower
+  {2 "1" 3 "2" 4 "3" 5 "4" 6 "5" 7 "6" 8 "7" 9 "8" 10 "9" 11 "0"
+   12 "-" 13 "=" 16 "q" 17 "w" 18 "e" 19 "r" 20 "t" 21 "y" 22 "u" 23 "i" 24 "o" 25 "p"
+   26 "[" 27 "]" 30 "a" 31 "s" 32 "d" 33 "f" 34 "g" 35 "h" 36 "j" 37 "k" 38 "l"
+   39 ";" 40 "'" 41 "`" 43 "\\" 44 "z" 45 "x" 46 "c" 47 "v" 48 "b" 49 "n" 50 "m"
+   51 "," 52 "." 53 "/" 57 " "})
+
+(def evdev-upper
+  {2 "!" 3 "@" 4 "#" 5 "$" 6 "%" 7 "^" 8 "&" 9 "*" 10 "(" 11 ")"
+   12 "_" 13 "+" 16 "Q" 17 "W" 18 "E" 19 "R" 20 "T" 21 "Y" 22 "U" 23 "I" 24 "O" 25 "P"
+   26 "{" 27 "}" 30 "A" 31 "S" 32 "D" 33 "F" 34 "G" 35 "H" 36 "J" 37 "K" 38 "L"
+   39 ":" 40 "\"" 41 "~" 43 "|" 44 "Z" 45 "X" 46 "C" 47 "V" 48 "B" 49 "N" 50 "M"
+   51 "<" 52 ">" 53 "?" 57 " "})
+
+(defn evdev->char
+  "Map a Linux evdev keycode + shift state to a printable US-QWERTY character, or nil."
+  [code shift?]
+  (get (if shift? evdev-upper evdev-lower) code))
+
+(defn escape-magick-text
+  "Escape special ImageMagick -annotate characters (backslash, percent, leading @)."
+  [text]
+  (let [t (-> (or text "")
+              (s/replace "\\" "\\\\")
+              (s/replace "%" "%%"))]
+    (if (s/starts-with? t "@") (str "\\" t) t)))
+
+(defn text-box-metrics
+  "Compute rounded textbox geometry for mono-bold text at a given canvas dimension."
+  [text dim]
+  (let [lines (let [ls (s/split (or text "") "\n")]
+                (if (empty? ls) [""] ls))
+        pt (max 15 (int (+ 0.5 (/ (double dim) 64.0))))
+        pad-x (max 10 (int (+ 0.5 (* 0.65 pt))))
+        pad-y (max 7 (int (+ 0.5 (* 0.42 pt))))
+        line-h (max 18 (int (+ 0.5 (* 1.32 pt))))
+        max-chars (reduce (fn [m l] (max m (count l))) 1 lines)
+        w (+ (* 2 pad-x) (int (+ 0.5 (* (double max-chars) (* 0.62 pt)))))
+        h (+ (* 2 pad-y) (* (count lines) line-h))
+        r (max 6 (min 14 (quot h 4)))
+        border (max 2 (quot dim 600))]
+    {:lines lines :pt pt :pad-x pad-x :pad-y pad-y :line-h line-h
+     :w w :h h :r r :border border}))
+
+(defn- text-draw-args [x y text color dim]
+  (let [{:keys [lines pt pad-x pad-y line-h w h r border]} (text-box-metrics text dim)
+        sh (max 2 (quot border 2))
+        base ["-fill" "#00000055" "-stroke" "none"
+              "-draw" (str "roundrectangle " (+ x sh) "," (+ y sh) " "
+                           (+ x w sh) "," (+ y h sh) " " r "," r)
+              "-fill" "#11161ae6" "-stroke" color "-strokewidth" (str border)
+              "-draw" (str "roundrectangle " x "," y " " (+ x w) "," (+ y h) " " r "," r)
+              "-font" "DejaVu-Sans-Mono-Bold" "-pointsize" (str pt)
+              "-fill" "#ffffff" "-stroke" "none" "-gravity" "NorthWest"]]
+    (loop [i 0 acc base]
+      (if (>= i (count lines))
+        acc
+        (let [line (nth lines i)
+              ly (+ y pad-y (* i line-h) (int (+ 0.5 (* 0.14 pt))))]
+          (recur (inc i)
+                 (if (empty? line)
+                   acc
+                   (into acc ["-annotate" (str "+" (+ x pad-x) "+" ly)
+                              (escape-magick-text line)]))))))))
+
+(defn text-edit-magick-args
+  "Build HiDPI transparent textbox pill args for live typing preview (with caret)."
+  [text color dim]
+  (let [shown (str (or text "") "|")
+        {:keys [w h border]} (text-box-metrics shown dim)
+        pad (+ border 6)
+        pw (+ w (* 2 pad))
+        ph (+ h (* 2 pad))]
+    {:w pw :h ph :pad pad
+     :args (vec (concat ["-size" (str pw "x" ph) "xc:none"]
+                        (text-draw-args pad pad shown color dim)
+                        ["-depth" "8" "bgra:-"]))}))
+
 (defn- signed-offset [n]
   (if (>= n 0) (str "+" n) (str n)))
 
 (defn magick-annotation-args
-  "Build ImageMagick CLI drawing/pixelate-blur arguments for annotations.
-   When overlay? is true (transparent xc:none live preview), :blur renders
-   as a frosted translucent box; final export applies unreadable mosaic pixelation."
-  ([annotations img-w img-h] (magick-annotation-args annotations img-w img-h false))
-  ([annotations img-w img-h overlay?]
+  "Build ImageMagick CLI drawing/blur arguments for annotations.
+   When src-cap {:path :w :h} is provided (live HiDPI xc:none overlay), :blur
+   extracts and smooth-blurs the real region from the tmpfs capture; when nil
+   (final full-res export), :blur clones and smooth-blurs directly from stdin."
+  ([annotations img-w img-h] (magick-annotation-args annotations img-w img-h nil))
+  ([annotations img-w img-h src-cap]
    (let [dim (max img-w img-h)
          thick (max 3 (quot dim 340))
          radius (max 6 (quot dim 140))
@@ -189,7 +273,6 @@
          head-w (max 9 (int (+ 0.5 (* thick 2.2))))
          stamp-r (max 14 (quot dim 115))
          stamp-pt (max 15 (int (+ 0.5 (* stamp-r 1.15))))
-         block (max 14 (quot dim 120))
          cx-mid (quot img-w 2)
          cy-mid (quot img-h 2)]
      (reduce
@@ -211,16 +294,17 @@
                         "-draw" (str "roundrectangle " x "," y " " (+ x w) "," (+ y h) " " r "," r)]))
 
            :blur
-           (let [{:keys [x y w h]} item
-                 bw (max 2 (quot w block))
-                 bh (max 2 (quot h block))
-                 r (min 6 (quot w 4) (quot h 4))]
-             (if overlay?
-               (into acc ["-fill" "#182420e0" "-stroke" "#344c42" "-strokewidth" "1"
-                          "-draw" (str "roundrectangle " x "," y " " (+ x w) "," (+ y h) " " r "," r)])
+           (let [{:keys [x y w h]} item]
+             (if src-cap
+               (let [sb (display->image-box item img-w img-h (:w src-cap) (:h src-cap))]
+                 (into acc ["(" "-size" (str (:w src-cap) "x" (:h src-cap)) "-depth" "8"
+                            "-extract" (str (:w sb) "x" (:h sb) "+" (:x sb) "+" (:y sb))
+                            (str "bgra:" (:path src-cap))
+                            "-alpha" "opaque"
+                            "-scale" "18%" "-blur" "0x5" "-resize" (str w "x" h "!") ")"
+                            "-geometry" (str "+" x "+" y) "-composite"]))
                (into acc ["(" "+clone" "-crop" (str w "x" h "+" x "+" y) "+repage"
-                          "-scale" (str bw "x" bh "!")
-                          "-filter" "Point" "-resize" (str w "x" h "!") ")"
+                          "-scale" "18%" "-blur" "0x5" "-resize" (str w "x" h "!") ")"
                           "-geometry" (str "+" x "+" y) "-composite"])))
 
            :arrow
@@ -256,6 +340,9 @@
                         "-annotate" (str (signed-offset dx) (signed-offset dy)) (str n)
                         "-gravity" "NorthWest"]))
 
+           :text
+           (into acc (text-draw-args (:x item) (:y item) (:text item) (:color item) dim))
+
            acc))
        [] annotations))))
 
@@ -277,8 +364,8 @@
               "-fill" bg "-stroke" outline "-strokewidth" (str (max 1 (s 1)))
               "-draw" (str "roundrectangle " (s 1) "," (s 1) " " (- pw (s 2)) "," (- ph (s 2)) " " (s 12) "," (s 12))
               "-fill" outline "-stroke" "none"
-              "-draw" (str "rectangle " (s 410) "," (s 10) " " (s 411) "," (s 36))
-              "-draw" (str "rectangle " (s 542) "," (s 10) " " (s 543) "," (s 36))]]
+              "-draw" (str "rectangle " (s 490) "," (s 10) " " (s 491) "," (s 36))
+              "-draw" (str "rectangle " (s 622) "," (s 10) " " (s 623) "," (s 36))]]
     (reduce
       (fn [acc btn]
         (let [{:keys [kind x y] bw :w bh :h} btn

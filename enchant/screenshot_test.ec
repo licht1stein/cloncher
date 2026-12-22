@@ -34,7 +34,8 @@
 (let [tr (logic/toolbar-rect 1280 800)]
   (assert (= :tool-arrow (:id (logic/toolbar-hit (+ (:x tr) 20) (+ (:y tr) 20) 1280 800))))
   (assert (= :tool-stamp (:id (logic/toolbar-hit (+ (:x tr) 200) (+ (:y tr) 20) 1280 800))))
-  (assert (= :act-save (:id (logic/toolbar-hit (+ (:x tr) 710) (+ (:y tr) 20) 1280 800))))
+  (assert (= :tool-text (:id (logic/toolbar-hit (+ (:x tr) 420) (+ (:y tr) 20) 1280 800))))
+  (assert (= :act-save (:id (logic/toolbar-hit (+ (:x tr) 790) (+ (:y tr) 20) 1280 800))))
   (assert (nil? (logic/toolbar-hit 10 10 1280 800))))
 
 ;; Preview fit-image & coordinate mapping
@@ -59,21 +60,44 @@
   (assert (= [180 90] (:right g))))
 (assert (= 5 (count (logic/arrow-preview-dots [0 0] [100 100] 4))))
 
-;; Magick args for rect, highlight, blur, arrow, stamp
+;; Evdev key mapping & text escaping / metrics
+(assert (= "a" (logic/evdev->char 30 false)))
+(assert (= "A" (logic/evdev->char 30 true)))
+(assert (= "!" (logic/evdev->char 2 true)))
+(assert (= " " (logic/evdev->char 57 false)))
+(assert (nil? (logic/evdev->char 999 false)))
+(assert (= "\\@100%%\\\\ok" (logic/escape-magick-text "@100%\\ok")))
+(let [m (logic/text-box-metrics "Hello\nWorld!" 1920)]
+  (assert (= 2 (count (:lines m))))
+  (assert (> (:w m) 100))
+  (assert (> (:h m) 60)))
+(let [ed (logic/text-edit-magick-args "Hi" "#ff5555" 1920)]
+  (assert (pos? (:w ed)))
+  (assert (pos? (:h ed)))
+  (assert (s/includes? (s/join " " (:args ed)) "Hi|")))
+
+;; Magick args for rect, highlight, smooth blur (export + live extract), arrow, stamp, text
 (let [args (logic/magick-annotation-args
              [{:tool :rect :color "#ff5555" :x 10 :y 20 :w 100 :h 50}
               {:tool :highlight :color "#f1fa8c" :x 30 :y 40 :w 80 :h 20}
               {:tool :blur :color "#ff5555" :x 5 :y 5 :w 50 :h 30}
               {:tool :arrow :color "#8be9fd" :x1 10 :y1 10 :x2 110 :y2 10}
-              {:tool :stamp :color "#b9d65b" :x 80 :y 80 :n 1}]
+              {:tool :stamp :color "#b9d65b" :x 80 :y 80 :n 1}
+              {:tool :text :color "#ff5555" :x 120 :y 150 :text "Note 100%"}]
              1920 1080)
-      joined (s/join " " args)]
+      joined (s/join " " args)
+      live-args (logic/magick-annotation-args
+                  [{:tool :blur :color "#ff5555" :x 100 :y 50 :w 200 :h 100}]
+                  1920 1080 {:path "/tmp/cap.bgra" :w 3840 :h 2160})
+      live-joined (s/join " " live-args)]
   (assert (s/includes? joined "roundrectangle 10,20 110,70"))
   (assert (s/includes? joined "#f1fa8c4a"))
-  (assert (s/includes? joined "-filter Point"))
+  (assert (s/includes? joined "-scale 18% -blur 0x5"))
   (assert (s/includes? joined "polygon 110,10"))
   (assert (s/includes? joined "DejaVu-Sans-Bold"))
-  (assert (s/includes? joined "-gravity Center")))
+  (assert (s/includes? joined "-gravity Center"))
+  (assert (s/includes? joined "Note 100%%"))
+  (assert (s/includes? live-joined "-extract 400x200+200+100 bgra:/tmp/cap.bgra -alpha opaque -scale 18% -blur 0x5")))
 
 ;; Output selection & CLI parsing
 (let [outs [{:id 10 :name "DP-1"} {:id 11 :name "eDP-1"}]]
