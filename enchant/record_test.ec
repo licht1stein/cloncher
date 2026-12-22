@@ -1,20 +1,22 @@
 (ns record-test (:require [record-logic :as logic] [ec.str :as s]))
 
 ;; Directory expansion & default recording paths
-(assert (= "/home/me/Videos/recording-20261222-120000.mp4"
-           (logic/default-recording-path "/home/me" "20261222-120000" "mp4")))
-(assert (= "/home/me/Captures/recording-20261222-120000.mp3"
-           (logic/default-recording-path "/home/me" "~/Captures/" "20261222-120000" "mp3")))
+(assert (= "/home/me/Videos/2026-12-22_12-00-00.mp4"
+           (logic/default-recording-path "/home/me" "2026-12-22_12-00-00" "mp4")))
+(assert (= "/home/me/Captures/2026-12-22_12-00-00.mp3"
+           (logic/default-recording-path "/home/me" "~/Captures/" "2026-12-22_12-00-00" "mp3")))
 
-;; Safe rename keeps parent dir and extension, strips path separators
-(assert (= "/home/me/Videos/demo-call.mp4"
-           (logic/named-path "/home/me/Videos/recording-1.mp4" "demo/call")))
-(assert (= "/home/me/Videos/demo.mp4"
-           (logic/named-path "/home/me/Videos/recording-1.mp4" "demo.mp4")))
-(assert (= "/home/me/Videos/recording-1.mp4"
-           (logic/named-path "/home/me/Videos/recording-1.mp4" "  ")))
-(assert (= "/home/me/Videos/recording-1.mp4"
-           (logic/named-path "/home/me/Videos/recording-1.mp4" "..")))
+;; Safe rename keeps parent dir and extension, prepends YYYY-MM-DD_ date prefix, strips path separators
+(assert (= "/home/me/Videos/2026-12-22_demo-call.mp4"
+           (logic/named-path "/home/me/Videos/2026-12-22_12-00-00.mp4" "demo/call")))
+(assert (= "/home/me/Videos/2026-12-22_demo.mp4"
+           (logic/named-path "/home/me/Videos/2026-12-22_12-00-00.mp4" "demo.mp4")))
+(assert (= "/home/me/Videos/2026-12-22_demo.mp4"
+           (logic/named-path "/home/me/Videos/2026-12-22_12-00-00.mp4" "2026-12-22_demo")))
+(assert (= "/home/me/Videos/2026-12-22_12-00-00.mp4"
+           (logic/named-path "/home/me/Videos/2026-12-22_12-00-00.mp4" "  ")))
+(assert (= "/home/me/Videos/2026-12-22_12-00-00.mp4"
+           (logic/named-path "/home/me/Videos/2026-12-22_12-00-00.mp4" "..")))
 
 ;; wf-recorder arg builder
 (assert (= ["-o" "DP-1" "-f" "/tmp/a.mp4"]

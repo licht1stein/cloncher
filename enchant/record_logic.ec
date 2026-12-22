@@ -53,22 +53,34 @@
 (defn default-recording-path
   ([home stamp ext] (default-recording-path home nil stamp ext))
   ([home dir stamp ext]
-   (str (expand-dir home dir) "/recording-" stamp "." ext)))
+   (str (expand-dir home dir) "/" stamp "." ext)))
+
+(defn date-prefix
+  "Extract YYYY-MM-DD from a filename or stamp, or nil."
+  [s]
+  (when (string? s)
+    (when-let [m (re-find #"(\d{4}-\d{2}-\d{2})" s)]
+      (nth m 1))))
 
 (defn named-path
-  "Keep custom names inside the recording directory and preserve the extension."
-  [filename custom-name]
-  (let [cut (or (s/last-index-of filename "/") -1)
-        dir (if (>= cut 0) (subs filename 0 cut) ".")
-        base (if (>= cut 0) (subs filename (inc cut)) filename)
-        ext (re-find #"\.[^.]+$" base)
-        cleaned (s/replace (s/trim (or custom-name "")) #"[/\\\x00-\x1f\x7f]" "-")
-        stem (if (and ext (s/ends-with? cleaned ext))
-               (subs cleaned 0 (- (count cleaned) (count ext)))
-               cleaned)]
-    (if (or (s/blank? stem) (contains? #{"." ".."} stem))
-      filename
-      (str dir "/" stem (or ext "")))))
+  "Keep custom names inside the recording directory, prepend a YYYY-MM-DD_ date
+   prefix (unless already present), and preserve the media extension."
+  ([filename custom-name] (named-path filename custom-name (date-prefix filename)))
+  ([filename custom-name date-str]
+   (let [cut (or (s/last-index-of filename "/") -1)
+         dir (if (>= cut 0) (subs filename 0 cut) ".")
+         base (if (>= cut 0) (subs filename (inc cut)) filename)
+         ext (re-find #"\.[^.]+$" base)
+         cleaned (s/replace (s/trim (or custom-name "")) #"[/\\\x00-\x1f\x7f]" "-")
+         stem (if (and ext (s/ends-with? cleaned ext))
+                (subs cleaned 0 (- (count cleaned) (count ext)))
+                cleaned)]
+     (if (or (s/blank? stem) (contains? #{"." ".."} stem))
+       filename
+       (let [prefixed (if (and (seq date-str) (not (re-find #"^\d{4}-\d{2}-\d{2}" stem)))
+                        (str date-str "_" stem)
+                        stem)]
+         (str dir "/" prefixed (or ext "")))))))
 
 (defn channel-metadata-path [filename]
   (str filename ".channels.json"))

@@ -75,8 +75,12 @@
     (ec.sys/cmd "notify-send" ["Recording" msg])))
 
 (defn- timestamp []
-  (let [[out rc] (ec.sys/cmd "date" ["+%Y%m%d-%H%M%S"])]
+  (let [[out rc] (ec.sys/cmd "date" ["+%Y-%m-%d_%H-%M-%S"])]
     (if (zero? rc) (s/trim out) (str (ec.core.time/system-time :second)))))
+
+(defn- today-date []
+  (let [[out rc] (ec.sys/cmd "date" ["+%Y-%m-%d"])]
+    (when (zero? rc) (s/trim out))))
 
 (defn- ensure-parent! [path]
   (when-let [cut (s/last-index-of path "/")]
@@ -395,7 +399,7 @@
           false filename false)))))
 
 (defn- rename-recording! [filename custom-name]
-  (let [target (logic/named-path filename custom-name)]
+  (let [target (logic/named-path filename custom-name (or (logic/date-prefix filename) (today-date)))]
     (if (= target filename)
       filename
       (if (ec.io.files/file? target)
@@ -408,24 +412,34 @@
                 target)
             (do (notify! "Could not rename; kept timestamped recording.") filename)))))))
 
+(defn- discard-recording! [filename]
+  (ec.sys/cmd "rm" ["-f" filename (logic/channel-metadata-path filename)])
+  (notify! "Recording discarded."))
+
 (defn- finish-recording! [filename has-audio?]
   (stop-auto-camera!)
   (when (and (seq filename) (ec.io.files/file? filename))
-    (let [picked (show-picker "Recording name (Esc keeps timestamp)" [])
-          saved (rename-recording! filename picked)]
-      (when (and has-audio?
-                 (= "Transcribe locally"
-                    (show-picker "Transcribe recording?" ["Skip" "Transcribe locally"])))
-        (when-let [lang-label (show-picker "Recording language" logic/transcription-language-options)]
-          (when-let [lang (get logic/transcription-languages lang-label)]
-            (when-let [ans (show-picker "Expected speakers (Auto or 1-32; Esc cancels)"
-                                        ["Auto" "2" "3" "4" "5" "6"])]
-              (if (= ans "Auto")
-                (transcribe! saved lang nil)
-                (let [n (try (parse-long ans) (catch _ nil))]
-                  (if (logic/valid-speaker-count? n)
-                    (transcribe! saved lang n)
-                    (notify! "Expected speakers must be Auto or 1-32.")))))))))))
+    (let [picked (show-picker "Recording name (Esc/empty to keep or discard)" [])
+          discard? (and (s/blank? (or picked ""))
+                        (= "Discard recording"
+                           (show-picker "No name entered — discard recording?"
+                                        ["Keep recording" "Discard recording"])))]
+      (if discard?
+        (discard-recording! filename)
+        (let [saved (rename-recording! filename picked)]
+          (when (and has-audio?
+                     (= "Transcribe locally"
+                        (show-picker "Transcribe recording?" ["Skip" "Transcribe locally"])))
+            (when-let [lang-label (show-picker "Recording language" logic/transcription-language-options)]
+              (when-let [lang (get logic/transcription-languages lang-label)]
+                (when-let [ans (show-picker "Expected speakers (Auto or 1-32; Esc cancels)"
+                                            ["Auto" "2" "3" "4" "5" "6"])]
+                  (if (= ans "Auto")
+                    (transcribe! saved lang nil)
+                    (let [n (try (parse-long ans) (catch _ nil))]
+                      (if (logic/valid-speaker-count? n)
+                        (transcribe! saved lang n)
+                        (notify! "Expected speakers must be Auto or 1-32.")))))))))))))
 
 (defn- record-region! [mic-source camera? dir]
   (let [out (focused-output)
