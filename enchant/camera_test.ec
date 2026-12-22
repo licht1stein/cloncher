@@ -8,10 +8,25 @@
 (assert (= 480 (logic/normalize-size 900)))
 (assert (= 240 (logic/normalize-size nil)))
 
-;; Position clamping & drag math
-(assert (= [1644 792] (logic/default-pos 240 1920 1080)))
+;; Position clamping, window-corner snapping & drag math
+(assert (= [1644 804] (logic/default-pos 240 1920 1080)))
+(assert (= {:x 100 :y 50 :w 800 :h 600} (logic/parse-bounds "100,50 800x600")))
+(assert (= {:x 10 :y 20 :w 400 :h 300} (logic/parse-bounds "10,20,400,300")))
+(assert (= [684 434] (logic/corner-pos {:x 100 :y 50 :w 800 :h 600} 200 :bottom-right 16 1920 1080)))
+(assert (= [116 66] (logic/corner-pos {:x 100 :y 50 :w 800 :h 600} 200 :top-left 16 1920 1080)))
+(assert (= 160 (logic/fit-size-to-bounds 240 {:x 0 :y 0 :w 480 :h 600})))
 (assert (= [150 220] (logic/drag-pos [100 200] [20 20] [70 40] 240 1920 1080)))
 (assert (= [0 0] (logic/drag-pos [10 10] [50 50] [0 0] 240 1920 1080)))
+
+;; Right-click context menu items
+(let [menu (logic/context-menu-items [{:device "/dev/video0" :name "Laptop"}
+                                      {:device "/dev/video2" :name "MX Brio"}]
+                                     "/dev/video2" 240)
+      labels (mapv :label menu)]
+  (assert (some #(= "Camera: MX Brio ✓" %) labels))
+  (assert (some #(= "Size: Medium (240px) ✓" %) labels))
+  (assert (some #(= "Move: Bottom-Left" %) labels))
+  (assert (some #(= "Hide talking head" %) labels)))
 
 ;; Camera filtering (skip metadata index != 0)
 (let [cams (logic/filter-cameras [{:device "/dev/video2" :index "0" :name "MX Brio"}
@@ -38,9 +53,12 @@
   (assert (s/includes? r "#b9d65b")))
 
 ;; CLI parsing
-(assert (= {:cmd "start" :device "/dev/video2" :size 320 :edn? false :test? true :arg nil}
-           (logic/parse-args ["start" "-d" "/dev/video2" "--size" "L" "--test"])))
-(assert (= {:cmd "resize" :device nil :size nil :edn? false :test? false :arg "L"}
+(assert (= {:cmd "start" :device "/dev/video2" :size 320 :bounds {:x 10 :y 20 :w 600 :h 400}
+            :corner :top-right :edn? false :test? true :auto? true :arg nil}
+           (logic/parse-args ["start" "-d" "/dev/video2" "--size" "L" "--bounds" "10,20 600x400"
+                              "--corner" "top-right" "--test" "--auto"])))
+(assert (= {:cmd "resize" :device nil :size nil :bounds nil :corner nil
+            :edn? false :test? false :auto? false :arg "L"}
            (logic/parse-args ["resize" "L"])))
 
 (println "camera tests passed")

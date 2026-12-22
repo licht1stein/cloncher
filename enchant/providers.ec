@@ -389,34 +389,34 @@
   (when (and cam (:running status))
     (assoc (row "Hide talking head" [cam "stop"]) :icon "󰖠" :subtitle "camera overlay active")))
 
+(defn- recording-mode-hint [mic? cam?]
+  (cond (and mic? cam?) "mic + talking head"
+        mic? "with mic"
+        cam? "with talking head"
+        :else "video only"))
+
 (defn- recording [run script cam]
-  (let [stop (stop-recording (recorder-status run script) script)
+  (let [st (recorder-status run script)
+        stop (stop-recording st script)
+        mic? (if (contains? st :mic?) (boolean (:mic? st)) true)
+        cam? (boolean (:camera? st))
+        hint (recording-mode-hint mic? cam?)
         cam-st (camera-status run cam)
-        cam-rows (when cam
-                   (let [cams (array (run [cam "cameras"]))
-                         toggle (if (:running cam-st)
-                                  (assoc (row "Hide talking head" [cam "stop"]) :icon "󰖠" :subtitle "active")
-                                  (assoc (row "Show talking head" [cam "toggle"]) :icon "󰖠" :subtitle "circular webcam bubble"))
-                         sizes [(assoc (row "Talking head: Small" [cam "resize" "s"]) :icon "󰖠" :subtitle "180px")
-                                (assoc (row "Talking head: Medium" [cam "resize" "m"]) :icon "󰖠" :subtitle "240px")
-                                (assoc (row "Talking head: Large" [cam "resize" "l"]) :icon "󰖠" :subtitle "320px")]
-                         picks (when (> (count cams) 1)
-                                 (mapv (fn [c]
-                                         (let [dev (get c "device")
-                                               nm (or (text (get c "name")) dev)]
-                                           (assoc (row (str "Camera: " nm) [cam "select" dev])
-                                                  :icon "󰄀"
-                                                  :subtitle (if (= dev (:device cam-st)) "selected" dev))))
-                                       cams))]
-                     (vec (concat [toggle] sizes picks))))]
-    (into (if stop [stop] [])
-          (concat
-           (mapcat (fn [[label mode icon]]
-                     [(assoc (row label [script mode]) :icon icon)
-                      (assoc (row (str label " + audio") [script mode "--mic"]) :icon icon)])
-                   [["Region" "region" "󱂬"] ["Screen" "screen" "󰹑"] ["Window" "window" "󰖯"]])
-           [(assoc (row "Audio only" [script "audio"]) :icon "󰍬" :subtitle "mic + speakers")]
-           cam-rows))))
+        cam-stop (stop-camera cam-st cam)]
+    (vec (concat
+           (when stop [stop])
+           (when cam-stop [cam-stop])
+           [(assoc (row "Record screen" [script "screen"]) :icon "󰹑" :subtitle hint)
+            (assoc (row "Record region" [script "region"]) :icon "󱂬" :subtitle hint)
+            (assoc (row "Record window" [script "window"]) :icon "󰖯" :subtitle hint)
+            (assoc (row "Record audio only" [script "audio"]) :icon "󰍬" :subtitle "mic + speakers")
+            (assoc (row (str "Microphone: " (if mic? "On" "Off")) [script "toggle-mic"])
+                   :icon (if mic? "󰍬" "󰍭") :subtitle "toggle audio for recordings")
+            (assoc (row (str "Talking head: " (if cam? "On" "Off")) [script "toggle-camera"])
+                   :icon "󰖠" :subtitle "toggle webcam bubble for recordings")]
+           (when (and cam (not (:running cam-st)))
+             [(assoc (row "Show talking head" [cam "toggle"])
+                     :icon "󰖠" :subtitle "drag anywhere · right-click for camera/size/side")])))))
 
 (defn- format-key [key]
   (reduce (fn [s [from to]] (ec.str/replace s from to)) key

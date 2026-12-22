@@ -2,12 +2,15 @@
 
 ;; Native Enchant Talking Head — circular mirrored Wayland layer-shell webcam
 ;; overlay using ec.wl + ffmpeg (zero GTK4, zero GStreamer).
+;; Left-click drag places freely anywhere on screen; right-click opens camera,
+;; size, corner/side, and hide menu via Cloncher.
 
 (defn- runtime-dir []
   (or (ec.sys/env "XDG_RUNTIME_DIR") "/tmp"))
 
 (defn- pid-file [] (str (runtime-dir) "/cloncher-camera.pid"))
 (defn- ff-pid-file [] (str (runtime-dir) "/cloncher-camera-ff.pid"))
+(defn- auto-flag-file [] (str (runtime-dir) "/cloncher-camera.auto"))
 
 (defn- state-file []
   (let [xdg (ec.sys/env "XDG_CACHE_HOME")
@@ -41,7 +44,23 @@
     (when (pid-alive? fpid) (ec.sys/cmd "kill" ["-TERM" (str fpid)])))
   (when-let [pid (read-pid (pid-file))]
     (when (pid-alive? pid) (ec.sys/cmd "kill" ["-TERM" (str pid)])))
-  (ec.sys/cmd "rm" ["-f" (pid-file) (ff-pid-file)]))
+  (ec.sys/cmd "rm" ["-f" (pid-file) (ff-pid-file) (auto-flag-file)]))
+
+(defn- cloncher-bin []
+  (let [root (ec.sys/env "CLONCHER_ROOT")
+        local (when (seq root) (str root "/bin/cloncher-ec"))]
+    (cond (and local (ec.io.files/file? local)) local
+          (ec.io.files/file? "bin/cloncher-ec") "bin/cloncher-ec"
+          :else (str (ec.sys/env "HOME") "/.local/bin/cloncher"))))
+
+(defn- self-bin []
+  (let [root (ec.sys/env "CLONCHER_ROOT")
+        installed (when (seq root) (str root "/camera"))
+        local (when (seq root) (str root "/target/enchant/camera"))]
+    (cond (and installed (ec.io.files/file? installed)) installed
+          (and local (ec.io.files/file? local)) local
+          (ec.io.files/file? "target/enchant/camera") "target/enchant/camera"
+          :else "camera")))
 
 (defn discover-cameras []
   (let [[out rc] (ec.sys/cmd "sh" ["-c" "for d in /sys/class/video4linux/video*; do [ -d \"$d\" ] || continue; b=$(basename \"$d\"); printf '%s\\t%s\\t%s\\n' \"/dev/$b\" \"$(cat \"$d/index\" 2>/dev/null)\" \"$(cat \"$d/name\" 2>/dev/null)\"; done"])]
@@ -147,19 +166,33 @@
                   ff-args)]
     (ec.sys/cmd "setsid" cmd)))
 
-(defn- run-overlay! [{:keys [device size test?]}]
+(defn- pick-context-menu! [c]
+  (let [st @c
+        cams (discover-cameras)
+        items (logic/context-menu-items cams (:device st) (:size st))
+        input (s/join "\n" (map :label items))
+        [out rc] (ec.sys/cmd (cloncher-bin) ["dmenu" "-p" "Talking head…"] {:stdin input})]
+    (when (zero? rc)
+      (let [chosen (s/trim (or (last (s/split-lines out)) ""))]
+        (some #(when (= (:label %) chosen) %) items)))))
+
+(defn- run-overlay! [{:keys [device size bounds corner test? auto?]}]
   (let [saved (load-state)
-        sz (logic/normalize-size (or size (:size saved)))
+        base-sz (logic/normalize-size (or size (:size saved)))
+        sz (logic/fit-size-to-bounds base-sz bounds)
+        active-corner (logic/normalize-corner (or corner (:corner saved)))
         cams (when-not test? (discover-cameras))
         dev (if test? "testsrc2" (logic/pick-camera cams (or device (:device saved))))]
     (when (and (not test?) (not dev))
       (throw "No webcam found under /dev/video*"))
     (let [out-sz (focused-output-size)
           [out-w out-h] (or out-sz [1920 1080])
-          [init-x init-y] (cond (and (integer? (:x saved)) (integer? (:y saved)))
+          [init-x init-y] (cond bounds
+                                (logic/corner-pos bounds sz active-corner 16 out-w out-h)
+                                (and (integer? (:x saved)) (integer? (:y saved)))
                                 (logic/clamp-pos (:x saved) (:y saved) sz out-w out-h)
                                 out-sz
-                                (logic/default-pos sz out-w out-h)
+                                (logic/corner-pos {:x 0 :y 0 :w out-w :h out-h} sz active-corner 36 out-w out-h)
                                 :else [48 48])
           work (str (runtime-dir) "/cloncher-cam-" (ec.core.time/monotonic-time :nanosecond))
           mask-path (str work "/mask.png")
@@ -169,7 +202,11 @@
           c (connect-wl!)]
       (ec.io.files/mkdir-p work)
       (ec.io.files/write (pid-file) (str (ec.sys/pid)))
-      (save-state! {:device dev :size sz :x init-x :y init-y})
+      (if auto?
+        (ec.io.files/write (auto-flag-file) "1")
+        (ec.sys/cmd "rm" ["-f" (auto-flag-file)]))
+      (when-not bounds
+        (save-state! {:device dev :size sz :corner active-corner :x init-x :y init-y}))
       (try
         (discover-globals! c)
         (let [compositor (bind! c "wl_compositor" 6)
@@ -185,11 +222,11 @@
             (throw "Compositor missing required layer-shell globals"))
           (swap! c merge {:compositor compositor :wl-shm shm :shell shell :seat seat
                           :surface surface :layer layer :vp viewport :cursor-mgr cursor-mgr
-                          :mx init-x :my init-y :size sz :out-w out-w :out-h out-h
+                          :device dev :mx init-x :my init-y :size sz :corner active-corner
+                          :bounds bounds :out-w out-w :out-h out-h
                           :phys-d nil :ff-started? false :live-bufs #{}})
           (send! c compositor 0 [surface])
           (send! c shell 0 (into [layer surface 0 3] (ec.wl/pack-str "cloncher-camera")))
-          ;; Anchor TOP|LEFT (5), fixed logical size, float over everything, no keyboard steal
           (send! c layer 1 [5])
           (send! c layer 0 [sz sz])
           (send! c layer 2 [-1])
@@ -202,34 +239,44 @@
               (swap! c assoc :fraction fid)))
           (send! c surface 6 [])
           (let [boot-stream!
-                (fn [sc]
-                  (let [d (max 64 (int (+ 0.5 (* (double sc) (double sz)))))]
-                    (when (not= d (:phys-d @c))
+                (fn [sc cur-sz cur-dev force?]
+                  (let [d (max 64 (int (+ 0.5 (* (double sc) (double cur-sz)))))]
+                    (when (or force? (not= d (:phys-d @c)))
                       (when-let [fpid (read-pid (ff-pid-file))]
                         (when (pid-alive? fpid) (ec.sys/cmd "kill" ["-TERM" (str fpid)])))
                       (ec.sys/cmd "magick" (logic/mask-magick-args d mask-path))
                       (ec.sys/cmd "magick" (logic/ring-magick-args d ring-color ring-path))
                       (start-ffmpeg!
-                        (logic/ffmpeg-stream-args {:device dev :d d :fps 24
+                        (logic/ffmpeg-stream-args {:device cur-dev :d d :fps 24
                                                    :mask-path mask-path :ring-path ring-path
                                                    :frame-path frame-path :test? test?})
                         (ff-pid-file))
-                      (swap! c assoc :phys-d d :ff-started? true))))]
+                      (swap! c assoc :phys-d d :ff-started? true))))
+                move-to!
+                (fn [nx ny cur-sz cur-corner cur-dev]
+                  (send! c layer 0 [cur-sz cur-sz])
+                  (send! c layer 3 [ny 0 0 nx])
+                  (send! c surface 6 [])
+                  (swap! c assoc :mx nx :my ny :size cur-sz :corner cur-corner :device cur-dev)
+                  (when-not (:bounds @c)
+                    (save-state! {:device cur-dev :size cur-sz :corner cur-corner :x nx :y ny})))]
             (loop [last-frame 0]
               (let [st @c]
                 (when-not (:closed? st)
                   (when (and (:configured? st) (not (:ff-started? st)))
-                    (boot-stream! (:scale st)))
+                    (boot-stream! (:scale st) (:size st) (:device st) false))
                   (let [now (ec.core.time/monotonic)
-                        d (:phys-d @c)
+                        st @c
+                        d (:phys-d st)
+                        cur-sz (:size st)
                         next-frame
                         (if (and d (>= (- now last-frame) 36) (ec.io.files/file? frame-path))
                           (let [raw (try (ec.io.files/read frame-path) (catch _ nil))]
                             (if (and raw (= (ec.data.bytes/size raw) (* d d 4)))
                               (let [buf (upload-frame! c raw d)]
-                                (send! c viewport 2 [sz sz])
+                                (send! c viewport 2 [cur-sz cur-sz])
                                 (send! c surface 1 [buf 0 0])
-                                (send! c surface 2 [0 0 sz sz])
+                                (send! c surface 2 [0 0 cur-sz cur-sz])
                                 (send! c surface 6 [])
                                 (swap! c update :live-bufs conj buf)
                                 now)
@@ -256,7 +303,8 @@
                             (= obj (:fraction st))
                             (let [sc (/ (double (first words)) 120.0)]
                               (swap! c assoc :scale sc)
-                              (when (:configured? @c) (boot-stream! sc)))
+                              (when (:configured? @c)
+                                (boot-stream! sc (:size @c) (:device @c) false)))
 
                             (and (= obj (:seat st)) (zero? op))
                             (when (and (pos? (bit-and (first words) 1)) (not (:pointer st)))
@@ -287,14 +335,33 @@
                                     (swap! c assoc :ptr [px py])))
                               3 (let [btn (nth words 2) down (nth words 3)]
                                   (cond
+                                    ;; Right-click: open camera/size/corner/hide menu
                                     (and (= btn 273) (= down 1))
-                                    (swap! c assoc :closed? true)
+                                    (when-let [choice (pick-context-menu! c)]
+                                      (let [s2 @c]
+                                        (case (:action choice)
+                                          :hide (swap! c assoc :closed? true)
+                                          :corner (let [rect (or (:bounds s2) {:x 0 :y 0 :w (:out-w s2) :h (:out-h s2)})
+                                                        pad (if (:bounds s2) 16 36)
+                                                        [nx ny] (logic/corner-pos rect (:size s2) (:value choice) pad (:out-w s2) (:out-h s2))]
+                                                    (move-to! nx ny (:size s2) (:value choice) (:device s2)))
+                                          :size (let [nsz (:value choice)
+                                                      [nx ny] (logic/clamp-pos (:mx s2) (:my s2) nsz (:out-w s2) (:out-h s2))]
+                                                  (move-to! nx ny nsz (:corner s2) (:device s2))
+                                                  (boot-stream! (:scale s2) nsz (:device s2) true))
+                                          :camera (let [ndev (:value choice)]
+                                                    (move-to! (:mx s2) (:my s2) (:size s2) (:corner s2) ndev)
+                                                    (boot-stream! (:scale s2) (:size s2) ndev true))
+                                          nil)))
 
+                                    ;; Left-click drag anywhere
                                     (and (= btn 272) (= down 1))
                                     (swap! c assoc :grab (or (:ptr st) [0 0]))
 
                                     (and (= btn 272) (zero? down) (:grab st))
-                                    (do (save-state! {:device dev :size sz :x (:mx st) :y (:my st)})
+                                    (do (when-not (:bounds st)
+                                          (save-state! {:device (:device st) :size (:size st)
+                                                        :corner (:corner st) :x (:mx st) :y (:my st)}))
                                         (swap! c assoc :grab nil))))
                               nil)
 
@@ -303,27 +370,19 @@
         (finally
           (when-let [fpid (read-pid (ff-pid-file))]
             (when (pid-alive? fpid) (ec.sys/cmd "kill" ["-TERM" (str fpid)])))
-          (ec.sys/cmd "rm" ["-rf" work (pid-file) (ff-pid-file)])
+          (ec.sys/cmd "rm" ["-rf" work (pid-file) (ff-pid-file) (auto-flag-file)])
           (ec.wl/close-client (:fd @c)))))))
-
-(defn- self-bin []
-  (let [root (ec.sys/env "CLONCHER_ROOT")
-        installed (when (seq root) (str root "/camera"))
-        local (when (seq root) (str root "/target/enchant/camera"))]
-    (cond (and installed (ec.io.files/file? installed)) installed
-          (and local (ec.io.files/file? local)) local
-          (ec.io.files/file? "target/enchant/camera") "target/enchant/camera"
-          :else "camera")))
 
 (defn run [args]
   (try
-    (let [{:keys [cmd device size edn? test? arg]} (logic/parse-args args)]
+    (let [{:keys [cmd device size bounds corner edn? test? auto? arg]} (logic/parse-args args)]
       (case cmd
         "status"
         (let [st (load-state)
               up? (running?)]
           (if edn?
-            (prn {:running up? :device (:device st) :size (or (:size st) logic/default-size)})
+            (prn {:running up? :device (:device st) :size (or (:size st) logic/default-size)
+                  :corner (or (:corner st) :bottom-right)})
             (println (if up? "Talking head is active" "Talking head is off")))
           0)
 
@@ -335,9 +394,13 @@
         "stop"
         (do (stop-camera!) 0)
 
+        "stop-auto"
+        (do (when (ec.io.files/file? (auto-flag-file)) (stop-camera!)) 0)
+
         "start"
         (do (when (running?) (stop-camera!) (ec.sys/sleep-ms 120))
-            (run-overlay! {:device device :size size :test? test?})
+            (run-overlay! {:device device :size size :bounds bounds :corner corner
+                           :test? test? :auto? auto?})
             0)
 
         "toggle"
@@ -368,7 +431,7 @@
               (ec.sys/cmd "setsid" ["-f" "sh" "-c" "exec \"$1\" start </dev/null >/dev/null 2>&1" "sh" (self-bin)])))
           0)
 
-        (do (println "Usage: camera [toggle|start|stop|status|cameras|resize <S|M|L|px>|select </dev/videoN>]")
+        (do (println "Usage: camera [toggle|start|stop|stop-auto|status|cameras|resize|select]")
             2)))
     (catch e
       (println (str "camera: " e))

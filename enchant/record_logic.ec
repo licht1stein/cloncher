@@ -319,7 +319,7 @@
         cmd (first xs)
         more (if (seq xs) (subvec xs 1) [])]
     (loop [rs more
-           opts {:cmd cmd :edn? false :mic? false :mic-device nil :dir nil
+           opts {:cmd cmd :edn? false :mic? nil :camera? nil :mic-device nil :dir nil
                  :file nil :has-audio? false :language nil :speakers nil}]
       (if (empty? rs)
         opts
@@ -327,6 +327,9 @@
           (cond
             (= a "--edn") (recur tail (assoc opts :edn? true))
             (= a "--mic") (recur tail (assoc opts :mic? true))
+            (= a "--no-mic") (recur tail (assoc opts :mic? false))
+            (= a "--camera") (recur tail (assoc opts :camera? true))
+            (= a "--no-camera") (recur tail (assoc opts :camera? false))
             (= a "--mic-device") (recur (if (seq tail) (subvec tail 1) [])
                                         (assoc opts :mic-device (first tail)))
             (or (= a "--dir") (= a "-d")) (recur (if (seq tail) (subvec tail 1) [])

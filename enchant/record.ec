@@ -23,6 +23,46 @@
           (ec.io.files/file? "target/enchant/screenshot") "target/enchant/screenshot"
           :else "screenshot")))
 
+(defn- camera-bin []
+  (let [root (ec.sys/env "CLONCHER_ROOT")
+        installed (when (seq root) (str root "/camera"))
+        local (when (seq root) (str root "/target/enchant/camera"))]
+    (cond (and installed (ec.io.files/file? installed)) installed
+          (and local (ec.io.files/file? local)) local
+          (ec.io.files/file? "target/enchant/camera") "target/enchant/camera"
+          :else nil)))
+
+(defn- prefs-file []
+  (let [xdg (ec.sys/env "XDG_CACHE_HOME")
+        base (if (seq xdg) xdg (str (ec.sys/env "HOME") "/.cache"))]
+    (str base "/cloncher-ec/record-prefs.edn")))
+
+(defn- load-prefs []
+  (let [p (prefs-file)
+        saved (if (ec.io.files/file? p)
+                (try (read-string (slurp p)) (catch _ {}))
+                {})]
+    {:mic? (if (contains? saved :mic?) (boolean (:mic? saved)) true)
+     :camera? (boolean (:camera? saved))}))
+
+(defn- save-prefs! [m]
+  (let [p (prefs-file)
+        cut (s/last-index-of p "/")]
+    (when (and cut (pos? cut)) (ec.io.files/mkdir-p (subs p 0 cut)))
+    (ec.io.files/write p (pr-str m))))
+
+(defn- start-camera-for-recording! [bounds]
+  (when-let [cb (camera-bin)]
+    (let [args (if (and (string? bounds) (not (s/blank? bounds)))
+                 ["-f" "sh" "-c" "exec \"$1\" start --auto --bounds \"$2\" </dev/null >/dev/null 2>&1" "sh" cb bounds]
+                 ["-f" "sh" "-c" "exec \"$1\" start --auto </dev/null >/dev/null 2>&1" "sh" cb])]
+      (ec.sys/cmd "setsid" args)
+      (ec.sys/sleep-ms 250))))
+
+(defn- stop-auto-camera! []
+  (when-let [cb (camera-bin)]
+    (ec.sys/cmd cb ["stop-auto"])))
+
 (defn- cloncher-bin []
   (let [root (ec.sys/env "CLONCHER_ROOT")
         local (when (seq root) (str root "/bin/cloncher-ec"))]
@@ -315,9 +355,11 @@
                       cmd)]
     (ec.sys/cmd "setsid" wrapper)))
 
-(defn- record! [{:keys [output geometry mic-source audio-only? dir]}]
+(defn- record! [{:keys [output geometry mic-source audio-only? camera? dir]}]
   (let [save-dir (or dir (ec.sys/env "CLONCHER_RECORDINGS_DIR"))
         home (ec.sys/env "HOME")]
+    (when (and camera? (not audio-only?))
+      (start-camera-for-recording! geometry))
     (cond
       audio-only?
       (let [filename (logic/default-recording-path home save-dir (timestamp) "mp3")]
@@ -367,6 +409,7 @@
             (do (notify! "Could not rename; kept timestamped recording.") filename)))))))
 
 (defn- finish-recording! [filename has-audio?]
+  (stop-auto-camera!)
   (when (and (seq filename) (ec.io.files/file? filename))
     (let [picked (show-picker "Recording name (Esc keeps timestamp)" [])
           saved (rename-recording! filename picked)]
@@ -384,13 +427,13 @@
                     (transcribe! saved lang n)
                     (notify! "Expected speakers must be Auto or 1-32.")))))))))))
 
-(defn- record-region! [mic-source dir]
+(defn- record-region! [mic-source camera? dir]
   (let [out (focused-output)
         [geom rc] (ec.sys/cmd (screenshot-bin) ["select"])]
     (when (and (zero? rc) (not (s/blank? geom)))
-      (record! {:output out :geometry (s/trim geom) :mic-source mic-source :dir dir}))))
+      (record! {:output out :geometry (s/trim geom) :mic-source mic-source :camera? camera? :dir dir}))))
 
-(defn- record-window! [mic-source dir]
+(defn- record-window! [mic-source camera? dir]
   (notify! "Click a window to record")
   (let [[out rc] (ec.sys/cmd "niri" ["msg" "-j" "pick-window"])]
     (when (and (zero? rc) (not (s/blank? out)))
@@ -406,18 +449,34 @@
             (if-let [target (logic/window-geometry win (niri-json "workspaces")
                                                    (niri-json "outputs") (niri-json "windows"))]
               (record! {:output (:output target) :geometry (:geometry target)
-                        :mic-source mic-source :dir dir})
+                        :mic-source mic-source :camera? camera? :dir dir})
               (notify! "Could not locate that window on screen"))))))))
 
 (defn run [args]
   (try
-    (let [{:keys [cmd edn? mic? mic-device dir file has-audio? language speakers]} (logic/parse-args args)]
+    (let [{:keys [cmd edn? mic? camera? mic-device dir file has-audio? language speakers]} (logic/parse-args args)
+          prefs (load-prefs)
+          use-mic? (if (nil? mic?) (:mic? prefs) mic?)
+          use-cam? (if (nil? camera?) (:camera? prefs) camera?)]
       (case cmd
         "status"
         (let [rec? (recording?)]
           (if edn?
-            (prn {:recording rec? :transcriptions (active-transcriptions)})
+            (prn {:recording rec? :mic? (:mic? prefs) :camera? (:camera? prefs)
+                  :transcriptions (active-transcriptions)})
             (println (if rec? "Recording is active" "Not recording")))
+          0)
+
+        "toggle-mic"
+        (let [next-p (assoc prefs :mic? (not (:mic? prefs)))]
+          (save-prefs! next-p)
+          (notify! (str "Recording microphone: " (if (:mic? next-p) "On" "Off")))
+          0)
+
+        "toggle-camera"
+        (let [next-p (assoc prefs :camera? (not (:camera? prefs)))]
+          (save-prefs! next-p)
+          (notify! (str "Recording talking head: " (if (:camera? next-p) "On" "Off")))
           0)
 
         "waybar"
@@ -428,30 +487,32 @@
             0)
 
         "stop"
-        (do (if (recording?) (stop-recording!) (println "No active recording")) 0)
+        (do (stop-auto-camera!)
+            (if (recording?) (stop-recording!) (println "No active recording"))
+            0)
 
         "screen"
         (if (recording?)
           (do (println "Recording already in progress") 1)
-          (let [mic (when mic? (choose-microphone))]
-            (when (or (not mic?) mic (empty? (microphone-sources)))
-              (record! {:output (focused-output) :mic-source mic :dir dir}))
+          (let [mic (when use-mic? (choose-microphone))]
+            (when (or (not use-mic?) mic (empty? (microphone-sources)))
+              (record! {:output (focused-output) :mic-source mic :camera? use-cam? :dir dir}))
             0))
 
         "region"
         (if (recording?)
           (do (println "Recording already in progress") 1)
-          (let [mic (or mic-device (when mic? (choose-microphone)))]
-            (when (or (not mic?) mic (empty? (microphone-sources)))
-              (record-region! mic dir))
+          (let [mic (or mic-device (when use-mic? (choose-microphone)))]
+            (when (or (not use-mic?) mic (empty? (microphone-sources)))
+              (record-region! mic use-cam? dir))
             0))
 
         "window"
         (if (recording?)
           (do (println "Recording already in progress") 1)
-          (let [mic (or mic-device (when mic? (choose-microphone)))]
-            (when (or (not mic?) mic (empty? (microphone-sources)))
-              (record-window! mic dir))
+          (let [mic (or mic-device (when use-mic? (choose-microphone)))]
+            (when (or (not use-mic?) mic (empty? (microphone-sources)))
+              (record-window! mic use-cam? dir))
             0))
 
         "audio"

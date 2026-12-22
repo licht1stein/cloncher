@@ -61,8 +61,11 @@
 
 ;; Whisper progress & CLI parsing
 (assert (= 42 (logic/whisper-progress "whisper_print_progress_callback: progress =  42%")))
-(assert (= {:cmd "region" :edn? false :mic? true :mic-device nil :dir "/tmp/v"
+(assert (= {:cmd "region" :edn? false :mic? true :camera? true :mic-device nil :dir "/tmp/v"
             :file nil :has-audio? false :language nil :speakers nil}
-           (logic/parse-args ["region" "--mic" "--dir" "/tmp/v"])))
+           (logic/parse-args ["region" "--mic" "--camera" "--dir" "/tmp/v"])))
+(assert (= {:cmd "window" :edn? false :mic? false :camera? false :mic-device nil :dir nil
+            :file nil :has-audio? false :language nil :speakers nil}
+           (logic/parse-args ["window" "--no-mic" "--no-camera"])))
 
 (println "record tests passed")
