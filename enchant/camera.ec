@@ -46,6 +46,10 @@
     (when (pid-alive? pid) (ec.sys/cmd "kill" ["-TERM" (str pid)])))
   (ec.sys/cmd "rm" ["-f" (pid-file) (ff-pid-file) (auto-flag-file)]))
 
+(defn- notify! [msg]
+  (when (ec.sys/find-exec "notify-send")
+    (ec.sys/cmd "notify-send" ["-a" "Talking Head" "Talking head" msg])))
+
 (defn- cloncher-bin []
   (let [root (ec.sys/env "CLONCHER_ROOT")
         local (when (seq root) (str root "/bin/cloncher-ec"))]
@@ -159,10 +163,10 @@
     (ec.wl/munmap-pool (:pool-id mem))
     buffer))
 
-(defn- start-ffmpeg! [ff-args pid-path]
+(defn- start-ffmpeg! [ff-args pid-path err-path]
   (let [cmd (into ["-f" "sh" "-c"
-                   "echo $$ > \"$1\"; shift; exec ffmpeg \"$@\" </dev/null >/dev/null 2>&1"
-                   "sh" pid-path]
+                   "echo $$ > \"$1\"; err=$2; shift 2; exec ffmpeg \"$@\" </dev/null >/dev/null 2>\"$err\""
+                   "sh" pid-path err-path]
                   ff-args)]
     (ec.sys/cmd "setsid" cmd)))
 
@@ -198,6 +202,7 @@
           mask-path (str work "/mask.png")
           ring-path (str work "/ring.png")
           frame-path (str work "/frame.bgra")
+          err-path (str work "/ffmpeg.log")
           ring-color (get scene/colors "primary" "#b9d65b")
           c (connect-wl!)]
       (ec.io.files/mkdir-p work)
@@ -244,14 +249,16 @@
                     (when (or force? (not= d (:phys-d @c)))
                       (when-let [fpid (read-pid (ff-pid-file))]
                         (when (pid-alive? fpid) (ec.sys/cmd "kill" ["-TERM" (str fpid)])))
+                      (ec.sys/cmd "rm" ["-f" frame-path err-path (ff-pid-file)])
                       (ec.sys/cmd "magick" (logic/mask-magick-args d mask-path))
                       (ec.sys/cmd "magick" (logic/ring-magick-args d ring-color ring-path))
                       (start-ffmpeg!
                         (logic/ffmpeg-stream-args {:device cur-dev :d d :fps 24
                                                    :mask-path mask-path :ring-path ring-path
                                                    :frame-path frame-path :test? test?})
-                        (ff-pid-file))
-                      (swap! c assoc :phys-d d :ff-started? true))))
+                        (ff-pid-file)
+                        err-path)
+                      (swap! c assoc :phys-d d :ff-started? true :ff-started-at (ec.core.time/monotonic)))))
                 move-to!
                 (fn [nx ny cur-sz cur-corner cur-dev]
                   (send! c layer 0 [cur-sz cur-sz])
@@ -269,104 +276,115 @@
                         st @c
                         d (:phys-d st)
                         cur-sz (:size st)
-                        next-frame
-                        (if (and d (>= (- now last-frame) 36) (ec.io.files/file? frame-path))
-                          (let [raw (try (ec.io.files/read frame-path) (catch _ nil))]
-                            (if (and raw (= (ec.data.bytes/size raw) (* d d 4)))
-                              (let [buf (upload-frame! c raw d)]
-                                (send! c viewport 2 [cur-sz cur-sz])
-                                (send! c surface 1 [buf 0 0])
-                                (send! c surface 2 [0 0 cur-sz cur-sz])
-                                (send! c surface 6 [])
-                                (swap! c update :live-bufs conj buf)
-                                now)
-                              last-frame))
-                          last-frame)]
-                    (when-let [msgs (pump-once! c 20)]
-                      (doseq [{:keys [obj op words]} msgs]
-                        (let [st @c]
-                          (cond
-                            (and (= obj 1) (zero? op))
-                            (throw (str "Wayland error: " (:str (ec.wl/unpack-str words 2))))
+                        fpid (read-pid (ff-pid-file))
+                        ff-dead? (and (:ff-started? st)
+                                      (>= (- now (or (:ff-started-at st) now)) 350)
+                                      (or (and fpid (not (pid-alive? fpid)))
+                                          (and (not fpid) (>= (- now (or (:ff-started-at st) now)) 1500))))]
+                    (if ff-dead?
+                      (let [err-txt (if (ec.io.files/file? err-path) (try (slurp err-path) (catch _ "")) "")
+                            msg (logic/diagnose-ffmpeg-error (:device st) err-txt)]
+                        (notify! msg)
+                        (println msg)
+                        (swap! c assoc :closed? true))
+                      (let [next-frame
+                            (if (and d (>= (- now last-frame) 36) (ec.io.files/file? frame-path))
+                              (let [raw (try (ec.io.files/read frame-path) (catch _ nil))]
+                                (if (and raw (= (ec.data.bytes/size raw) (* d d 4)))
+                                  (let [buf (upload-frame! c raw d)]
+                                    (send! c viewport 2 [cur-sz cur-sz])
+                                    (send! c surface 1 [buf 0 0])
+                                    (send! c surface 2 [0 0 cur-sz cur-sz])
+                                    (send! c surface 6 [])
+                                    (swap! c update :live-bufs conj buf)
+                                    now)
+                                  last-frame))
+                              last-frame)]
+                        (when-let [msgs (pump-once! c 20)]
+                          (doseq [{:keys [obj op words]} msgs]
+                            (let [st @c]
+                              (cond
+                                (and (= obj 1) (zero? op))
+                                (throw (str "Wayland error: " (:str (ec.wl/unpack-str words 2))))
 
-                            (and (contains? (:live-bufs st) obj) (zero? op))
-                            (do (send! c obj 0 [])
-                                (swap! c update :live-bufs disj obj))
+                                (and (contains? (:live-bufs st) obj) (zero? op))
+                                (do (send! c obj 0 [])
+                                    (swap! c update :live-bufs disj obj))
 
-                            (= obj (:layer st))
-                            (if (= op 1)
-                              (swap! c assoc :closed? true)
-                              (let [[serial _ _] words]
-                                (send! c obj 6 [serial])
-                                (swap! c assoc :configured? true)))
+                                (= obj (:layer st))
+                                (if (= op 1)
+                                  (swap! c assoc :closed? true)
+                                  (let [[serial _ _] words]
+                                    (send! c obj 6 [serial])
+                                    (swap! c assoc :configured? true)))
 
-                            (= obj (:fraction st))
-                            (let [sc (/ (double (first words)) 120.0)]
-                              (swap! c assoc :scale sc)
-                              (when (:configured? @c)
-                                (boot-stream! sc (:size @c) (:device @c) false)))
+                                (= obj (:fraction st))
+                                (let [sc (/ (double (first words)) 120.0)]
+                                  (swap! c assoc :scale sc)
+                                  (when (:configured? @c)
+                                    (boot-stream! sc (:size @c) (:device @c) false)))
 
-                            (and (= obj (:seat st)) (zero? op))
-                            (when (and (pos? (bit-and (first words) 1)) (not (:pointer st)))
-                              (let [id (allocate! c)]
-                                (send! c obj 0 [id])
-                                (swap! c assoc :pointer id)
-                                (when-let [cm (:cursor-mgr st)]
-                                  (let [cd (allocate! c)]
-                                    (send! c cm 1 [cd id])
-                                    (swap! c assoc :cursor-dev cd)))))
+                                (and (= obj (:seat st)) (zero? op))
+                                (when (and (pos? (bit-and (first words) 1)) (not (:pointer st)))
+                                  (let [id (allocate! c)]
+                                    (send! c obj 0 [id])
+                                    (swap! c assoc :pointer id)
+                                    (when-let [cm (:cursor-mgr st)]
+                                      (let [cd (allocate! c)]
+                                        (send! c cm 1 [cd id])
+                                        (swap! c assoc :cursor-dev cd)))))
 
-                            (= obj (:pointer st))
-                            (case op
-                              0 (let [serial (first words)
-                                      px (quot (signed (nth words 2)) 256)
-                                      py (quot (signed (nth words 3)) 256)]
-                                  (when-let [cd (:cursor-dev st)]
-                                    (send! c cd 1 [serial 9])) ;; 9 = grab cursor
-                                  (swap! c assoc :ptr [px py]))
-                              2 (let [px (quot (signed (nth words 1)) 256)
-                                      py (quot (signed (nth words 2)) 256)]
-                                  (if-let [grab (:grab st)]
-                                    (let [[nx ny] (logic/drag-pos [(:mx st) (:my st)] grab [px py]
-                                                                  (:size st) (:out-w st) (:out-h st))]
-                                      (send! c (:layer st) 3 [ny 0 0 nx])
-                                      (send! c (:surface st) 6 [])
-                                      (swap! c assoc :mx nx :my ny :ptr [px py]))
-                                    (swap! c assoc :ptr [px py])))
-                              3 (let [btn (nth words 2) down (nth words 3)]
-                                  (cond
-                                    ;; Right-click: open camera/size/corner/hide menu
-                                    (and (= btn 273) (= down 1))
-                                    (when-let [choice (pick-context-menu! c)]
-                                      (let [s2 @c]
-                                        (case (:action choice)
-                                          :hide (swap! c assoc :closed? true)
-                                          :corner (let [rect (or (:bounds s2) {:x 0 :y 0 :w (:out-w s2) :h (:out-h s2)})
-                                                        pad (if (:bounds s2) 16 36)
-                                                        [nx ny] (logic/corner-pos rect (:size s2) (:value choice) pad (:out-w s2) (:out-h s2))]
-                                                    (move-to! nx ny (:size s2) (:value choice) (:device s2)))
-                                          :size (let [nsz (:value choice)
-                                                      [nx ny] (logic/clamp-pos (:mx s2) (:my s2) nsz (:out-w s2) (:out-h s2))]
-                                                  (move-to! nx ny nsz (:corner s2) (:device s2))
-                                                  (boot-stream! (:scale s2) nsz (:device s2) true))
-                                          :camera (let [ndev (:value choice)]
-                                                    (move-to! (:mx s2) (:my s2) (:size s2) (:corner s2) ndev)
-                                                    (boot-stream! (:scale s2) (:size s2) ndev true))
-                                          nil)))
+                                (= obj (:pointer st))
+                                (case op
+                                  0 (let [serial (first words)
+                                          px (quot (signed (nth words 2)) 256)
+                                          py (quot (signed (nth words 3)) 256)]
+                                      (when-let [cd (:cursor-dev st)]
+                                        (send! c cd 1 [serial 9])) ;; 9 = grab cursor
+                                      (swap! c assoc :ptr [px py]))
+                                  2 (let [px (quot (signed (nth words 1)) 256)
+                                          py (quot (signed (nth words 2)) 256)]
+                                      (if-let [grab (:grab st)]
+                                        (let [[nx ny] (logic/drag-pos [(:mx st) (:my st)] grab [px py]
+                                                                      (:size st) (:out-w st) (:out-h st))]
+                                          (send! c (:layer st) 3 [ny 0 0 nx])
+                                          (send! c (:surface st) 6 [])
+                                          (swap! c assoc :mx nx :my ny :ptr [px py]))
+                                        (swap! c assoc :ptr [px py])))
+                                  3 (let [btn (nth words 2) down (nth words 3)]
+                                      (cond
+                                        ;; Right-click: open camera/size/corner/hide menu
+                                        (and (= btn 273) (= down 1))
+                                        (when-let [choice (pick-context-menu! c)]
+                                          (let [s2 @c]
+                                            (case (:action choice)
+                                              :hide (swap! c assoc :closed? true)
+                                              :corner (let [rect (or (:bounds s2) {:x 0 :y 0 :w (:out-w s2) :h (:out-h s2)})
+                                                            pad (if (:bounds s2) 16 36)
+                                                            [nx ny] (logic/corner-pos rect (:size s2) (:value choice) pad (:out-w s2) (:out-h s2))]
+                                                        (move-to! nx ny (:size s2) (:value choice) (:device s2)))
+                                              :size (let [nsz (:value choice)
+                                                          [nx ny] (logic/clamp-pos (:mx s2) (:my s2) nsz (:out-w s2) (:out-h s2))]
+                                                      (move-to! nx ny nsz (:corner s2) (:device s2))
+                                                      (boot-stream! (:scale s2) nsz (:device s2) true))
+                                              :camera (let [ndev (:value choice)]
+                                                        (move-to! (:mx s2) (:my s2) (:size s2) (:corner s2) ndev)
+                                                        (boot-stream! (:scale s2) (:size s2) ndev true))
+                                              nil)))
 
-                                    ;; Left-click drag anywhere
-                                    (and (= btn 272) (= down 1))
-                                    (swap! c assoc :grab (or (:ptr st) [0 0]))
+                                        ;; Left-click drag anywhere
+                                        (and (= btn 272) (= down 1))
+                                        (swap! c assoc :grab (or (:ptr st) [0 0]))
 
-                                    (and (= btn 272) (zero? down) (:grab st))
-                                    (do (when-not (:bounds st)
-                                          (save-state! {:device (:device st) :size (:size st)
-                                                        :corner (:corner st) :x (:mx st) :y (:my st)}))
-                                        (swap! c assoc :grab nil))))
-                              nil)
+                                        (and (= btn 272) (zero? down) (:grab st))
+                                        (do (when-not (:bounds st)
+                                              (save-state! {:device (:device st) :size (:size st)
+                                                            :corner (:corner st) :x (:mx st) :y (:my st)}))
+                                            (swap! c assoc :grab nil))))
+                                  nil)
 
-                            :else nil))))
-                    (recur next-frame)))))))
+                                :else nil))))
+                        (recur next-frame)))))))))
         (finally
           (when-let [fpid (read-pid (ff-pid-file))]
             (when (pid-alive? fpid) (ec.sys/cmd "kill" ["-TERM" (str fpid)])))
@@ -434,5 +452,7 @@
         (do (println "Usage: camera [toggle|start|stop|stop-auto|status|cameras|resize|select]")
             2)))
     (catch e
-      (println (str "camera: " e))
+      (let [msg (str "Talking head: " e)]
+        (notify! msg)
+        (println msg))
       1)))

@@ -61,4 +61,12 @@
             :edn? false :test? false :auto? false :arg "L"}
            (logic/parse-args ["resize" "L"])))
 
+;; Camera error diagnostics (busy / permission / disconnected)
+(assert (= "Camera /dev/video0 is busy (in use by another app)."
+           (logic/diagnose-ffmpeg-error "/dev/video0" "[video4linux2,v4l2] Cannot open video device /dev/video0: Device or resource busy")))
+(assert (= "Permission denied opening camera /dev/video0."
+           (logic/diagnose-ffmpeg-error "/dev/video0" "/dev/video0: Permission denied")))
+(assert (= "Camera /dev/video2 is not connected."
+           (logic/diagnose-ffmpeg-error "/dev/video2" "/dev/video2: No such file or directory")))
+
 (println "camera tests passed")

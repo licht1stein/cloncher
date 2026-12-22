@@ -154,6 +154,27 @@
                   "-f" "image2" "-update" "1" "-atomic_writing" "1" "-y"
                   frame-path]))))
 
+(defn diagnose-ffmpeg-error
+  "Return a clear human-readable message when ffmpeg fails to open a camera."
+  [device err-text]
+  (let [low (s/lower-case (or err-text ""))
+        first-line (first (filter #(not (s/blank? %)) (s/split-lines (or err-text ""))))]
+    (cond
+      (s/includes? low "device or resource busy")
+      (str "Camera " device " is busy (in use by another app).")
+
+      (s/includes? low "permission denied")
+      (str "Permission denied opening camera " device ".")
+
+      (s/includes? low "no such file or directory")
+      (str "Camera " device " is not connected.")
+
+      (seq first-line)
+      (str "Camera " device " error: " first-line)
+
+      :else
+      (str "Could not open camera " device "."))))
+
 (defn parse-args [args]
   (let [xs (vec args)
         cmd (or (first xs) "toggle")
