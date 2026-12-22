@@ -615,8 +615,10 @@
           (let [fid (allocate! c)]
             (send! c fmgr 1 [fid surface])
             (swap! c assoc :fraction fid)))
-        (let [dim-buf (raw-1x1-buffer! c "\u0000\u0000\u0000\u0070")
-              frame-buf (opaque-1x1-buffer! c 0xff344c42)
+        (let [bg-hex (get scene/colors "terminal_background" "#0a1512")
+              outline-hex (get scene/colors "outline_variant" "#344c42")
+              dim-buf (opaque-1x1-buffer! c (read-string (str "0xff" (subs bg-hex 1 7))))
+              frame-buf (opaque-1x1-buffer! c (read-string (str "0xff" (subs outline-hex 1 7))))
               blur-buf (raw-1x1-buffer! c "\u0018\u0020\u0018\u0068")
               color-bufs (mapv #(opaque-1x1-buffer! c (:argb %)) logic/palette)
               hl-bufs (mapv #(raw-1x1-buffer! c (:hl %)) logic/palette)
