@@ -87,9 +87,10 @@
          ".row-key{font-size:11px;color:" muted ";background:" surf ";border:1px solid " outline ";border-radius:6px;padding:2px 7px;}"
          ".empty{padding:28px;text-align:center;color:" muted ";font-size:13px;}"
          ".shot-stage{padding:24px;display:flex;flex-direction:column;gap:18px;}"
-         ".shot-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;background:" surf ";border:1px solid " outline ";border-radius:12px;padding:8px 12px;}"
-         ".shot-btn{background:" bg ";color:" fg ";border:1px solid " outline ";border-radius:8px;padding:6px 11px;font:inherit;font-size:12px;cursor:pointer;}"
+         ".shot-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:6px;background:" surf ";border:1px solid " outline ";border-radius:12px;padding:7px 10px;}"
+         ".shot-btn{min-width:36px;height:32px;display:inline-flex;align-items:center;justify-content:center;background:" bg ";color:" fg ";border:1px solid " outline ";border-radius:8px;padding:0 10px;font:inherit;font-size:16px;cursor:pointer;}"
          ".shot-btn.active{background:" primary ";color:" on-primary ";border-color:" primary ";font-weight:700;}"
+         ".shot-sep{width:1px;height:22px;background:" outline ";margin:0 4px;}"
          ".color-dot{width:22px;height:22px;border-radius:999px;border:2px solid transparent;cursor:pointer;}"
          ".color-dot.active{border-color:#ffffff;transform:scale(1.1);}"
          ".shot-preview{position:relative;height:260px;border-radius:12px;border:1px solid " outline ";background:linear-gradient(135deg,#121d1a,#192824);padding:20px;display:flex;align-items:center;justify-content:center;}"
@@ -139,19 +140,35 @@
               :style (str "border:2px solid " active-col ";")}
         (str "Tool: " (name (:shot-tool st)) " · Stamp #" (:shot-stamps st))]]
       [:div {:key "shot-toolbar" :class "shot-toolbar"}
-       (vec (for [t [:arrow :rect :stamp :highlight :blur :text]]
-              [:button {:key (str "tool-" (name t))
-                        :class (if (= t (:shot-tool st)) "shot-btn active" "shot-btn")
-                        :on-click [:shot/tool {:tool t}]}
-               (str/capitalize (name t))]))
+       (vec (for [btn shot/toolbar-buttons
+                  :when (= :tool (:kind btn))]
+              (let [t (:tool btn)
+                    lbl (if (= :stamp t) (str (:label btn) (:shot-stamps st)) (:label btn))]
+                [:button {:key (str "tool-" (name t))
+                          :title (:title btn)
+                          :aria-label (:title btn)
+                          :class (if (= t (:shot-tool st)) "shot-btn active" "shot-btn")
+                          :on-click [:shot/tool {:tool t}]}
+                 lbl])))
+       [:span {:key "sep-1" :class "shot-sep"}]
        (vec (map-indexed
               (fn [idx c]
                 [:button {:key (str "col-" idx)
+                          :title (:name c)
+                          :aria-label (:name c)
                           :class (if (= idx (:shot-color st)) "color-dot active" "color-dot")
                           :style (str "background:" (:hex c) ";")
                           :on-click [:shot/color {:idx idx}]}
                  ""])
-              shot/palette))]]]))
+              shot/palette))
+       [:span {:key "sep-2" :class "shot-sep"}]
+       (vec (for [btn shot/toolbar-buttons
+                  :when (= :action (:kind btn))]
+              [:button {:key (name (:id btn))
+                        :title (:title btn)
+                        :aria-label (:title btn)
+                        :class (if (= :save (:action btn)) "shot-btn active" "shot-btn")}
+               (:label btn)]))]]]))
 
 (defn view [_]
   (let [st @state]

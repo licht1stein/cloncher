@@ -30,12 +30,12 @@
 (assert (= 2 (logic/next-stamp-number [{:tool :stamp :n 1} {:tool :arrow}])))
 (assert (= 3 (logic/next-stamp-number [{:tool :stamp :n 1} {:tool :stamp :n 2}])))
 
-;; Toolbar hit-testing
+;; Toolbar hit-testing (compact icon-only toolbar)
 (let [tr (logic/toolbar-rect 1280 800)]
   (assert (= :tool-arrow (:id (logic/toolbar-hit (+ (:x tr) 20) (+ (:y tr) 20) 1280 800))))
-  (assert (= :tool-stamp (:id (logic/toolbar-hit (+ (:x tr) 200) (+ (:y tr) 20) 1280 800))))
-  (assert (= :tool-text (:id (logic/toolbar-hit (+ (:x tr) 420) (+ (:y tr) 20) 1280 800))))
-  (assert (= :act-save (:id (logic/toolbar-hit (+ (:x tr) 790) (+ (:y tr) 20) 1280 800))))
+  (assert (= :tool-stamp (:id (logic/toolbar-hit (+ (:x tr) 110) (+ (:y tr) 20) 1280 800))))
+  (assert (= :tool-text (:id (logic/toolbar-hit (+ (:x tr) 245) (+ (:y tr) 20) 1280 800))))
+  (assert (= :act-save (:id (logic/toolbar-hit (+ (:x tr) 525) (+ (:y tr) 20) 1280 800))))
   (assert (nil? (logic/toolbar-hit 10 10 1280 800))))
 
 ;; Preview fit-image & coordinate mapping
