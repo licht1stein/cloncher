@@ -55,13 +55,33 @@
               (get data "rows"))))
     (catch _ nil)))
 
+(defn icon-path [icon]
+  (str directory "/icons/" (-> (str icon) (ec.str/replace "%" "%25") (ec.str/replace "/" "%2F")) ".json"))
+
+(defn- refresh-icons [rows]
+  ;; A new desktop entry changes the catalog signature immediately, even
+  ;; inside the TTL. Resolve missing assets together, not per keystroke.
+  (when (and (= "1" (ec.sys/env "CLONCHER_WINDOW")) (ec.sys/env "CLONCHER_ROOT"))
+    (try
+      (let [missing (filterv (fn [icon]
+                               (and (seq icon)
+                                    (not (ec.io.files/file? (icon-path icon)))))
+                             (distinct (mapv :icon rows)))]
+        (when (seq missing)
+          (ec.sys/cmd (str (ec.sys/env "CLONCHER_ROOT") "/enchant/build-icons") missing)))
+      (catch _ nil))))
+
 (defn load-rows []
   (let [paths (providers/app-paths providers/desktop home)
         stamp (signature paths) now (ec.core.time/system-time :second)
-        cached (restore (read-cache "apps.json") stamp now)
+        data (read-cache "apps.json")
+        cached (restore data stamp now)
+        window? (= "1" (ec.sys/env "CLONCHER_WINDOW"))
+        refresh? (and window? (or (not cached) (not (get data "icons"))))
         rows (or cached (providers/app-rows providers/desktop paths))]
-    (when (and stamp (not cached))
+    (when refresh? (refresh-icons rows))
+    (when (and stamp (or refresh? (not cached)))
       (save "apps.json"
-            {"stamp" stamp "time" now
+            {"stamp" stamp "time" now "icons" window?
              "rows" (mapv (fn [r] [(last (get-in r [:action :argv])) (:label r) (:icon r) (:search r)]) rows)}))
     (ranked rows (read-cache "usage.json"))))

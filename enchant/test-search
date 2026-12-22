@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Replay native picker timing boundaries. No desktop action is activated."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+worker = sys.argv[1:] or [str(root / "target/enchant/display-main")]
+
+
+def replay(keys, menu="root"):
+    data = "".join(json.dumps(key) + "\n" for key in [*keys, ["Escape", "", False, False]])
+    proc = subprocess.run([*worker, menu], env=env, input=data, capture_output=True,
+                          text=True, timeout=15, cwd=root)
+    assert proc.returncode == 1, (proc.returncode, proc.stderr)
+    return [json.loads(line) for line in proc.stdout.splitlines()]
+
+
+with tempfile.TemporaryDirectory() as folder:
+    d = Path(folder)
+    apps = d / "applications"
+    apps.mkdir()
+    # Keep system image decoders available, but not installed applications.
+    for service in ("glycin-loaders", "mime"):
+        (d / service).symlink_to(Path("/usr/share") / service)
+    env = dict(os.environ, XDG_DATA_HOME=folder, XDG_DATA_DIRS=str(d / "empty"),
+               XDG_CACHE_HOME=folder, CLONCHER_WINDOW="1", CLONCHER_ROOT=str(root),
+               CLONCHER_CONFIG=str(d / "config.edn"), CLONCHER_DOTFILES=folder)
+    (d / "config.edn").write_text("""
+    {:menus {:main {:items [{:label "Apps" :action {:menu :apps}}
+                            {:label "Focus" :action {:menu :focus}}
+                            {:label "Bluetooth settings" :subtitle "advanced settings" :action {:exec ["false"]}}]}
+             :apps {:items []}
+             :focus {:prompt "Focus" :items [{:provider :focus/status}]}}}
+    """)
+    (apps / "first.desktop").write_text("[Desktop Entry]\nType=Application\nName=First\nExec=true\n")
+    replay([], "apps")
+    assert (d / "cloncher-ec/apps.json").exists()
+    # Install after warming the catalog, without a build or a TTL wait.
+    art = d / "new.png"
+    subprocess.run(["magick", "-size", "20x20", "xc:#ff00ff", str(art)], check=True)
+    (apps / "new.desktop").write_text(
+        f"[Desktop Entry]\nType=Application\nName=New\nIcon={art}\nExec=true\n")
+    frame = replay([], "apps")[0]
+    assert any(c[0] == "box" and c[6].startswith("#ff00ff") for c in frame[3]), "new icon absent"
+    # Force a large first search, with non-ASCII folding and app keywords.
+    for i in range(150):
+        (apps / f"extra{i}.desktop").write_text(
+            f"[Desktop Entry]\nType=Application\nName=Extra {i}\nExec=true\n"
+            f"Icon={art}\nComment=Straße {'desktop utility ' * 14}\n")
+    for enabled in (False, True):
+        replies = ["", "", "enabled" if enabled else "off", "", "", "{}"]
+        for early in (True, False):
+            for prefix in ("d", "dn", "dnd"):
+                keys = [] if early else [["Status", replies]]
+                keys += [["d", "d", False, False], True]
+                if early:
+                    keys.append(replies)
+                keys += [prefix[1:], *[[ch, ch, False, False] for ch in "dnd"[len(prefix):]]]
+                result = replay(keys)[-1]
+                labels = [c[6] for c in result[3] if c[0] == "text" and c[1] == 53]
+                assert labels[0] == ("Turn off Do not disturb" if enabled else "Do not disturb: Off")
+                assert sum("disturb" in label for label in labels) == 1
+                assert any(c[0] == "text" and c[6] == "dnd" for c in result[3])
+print("New app artwork and 12 DND timing/status traces passed")

@@ -93,6 +93,31 @@ print(json.dumps([[[t,w,i,sorted(c)] for t,w,i,c in index],
                   next))
               nil (concat (range 1 (inc (count cs))) (reverse (range 1 (count cs))))))))
 
+;; A prefix can win for two edits, then lose to a different word or to
+;; initials. Deferred fuzzy matching must reconsider the whole row.
+(let [labels ["abacus axbyc" "abacus blue cat" "abacus" "abc" "a/b/c" "a.b-c"]
+      msg (window/message {} (mapv #(hash-map :label %) labels) nil false)
+      full (mapv (fn [a b] (m/prepare (str a " " b))) (nth msg 3) (nth msg 4))]
+  (reduce (fn [previous q]
+            (let [result (m/search msg q previous)]
+              (assert (= (:matches result)
+                         (m/rank full q (nth msg 8) (nth msg 9) 80 (nth msg 14))))
+              result))
+          nil ["a" "ab" "abc" "ab" "ab b" "ab bl"]))
+
+;; Strong title matches win within a source group, even after 30 launches
+;; of a metadata-only hit. A reserved shortcut still beats an exact name.
+(doseq [kind [{} {:app? true} {:window true}]]
+  (let [rows (mapv #(merge kind %) [{:label "Browser" :search "fire" :uses 30}
+                                    {:label "Firefox" :uses 30}
+                                    {:label "Fire"} {:label "Other" :shortcut "fire"}])
+        msg (window/message {} rows nil false)
+        first-pass (m/search msg "fire" nil)
+        changed (m/search msg "bro" first-pass)]
+    (assert (= [3 2 1 0] (:matches first-pass)))
+    (assert (= [0] (:matches changed)))
+    (assert (= (:matches first-pass) (:matches (m/search msg "fire" changed))))))
+
 ;; A page is not an index. The 81st hit must be able to become the first.
 (let [msg (window/message {} (conj (vec (repeat 80 {:label "Alpha"})) {:label "Az"}) nil false)
       a (m/search msg "a" nil)]

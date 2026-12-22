@@ -8,13 +8,35 @@ enchant/build-display "$work/display"
 export CLONCHER_ROOT="$PWD" CLONCHER_WINDOW=1 CLONCHER_CONFIG="$work/config.edn"
 cat >"$CLONCHER_CONFIG" <<'EDN'
 {:menus {:main {:items [{:label "More" :action {:menu :more}}]}
+         :wifi {:items [{:label "Scan Wi-Fi networks" :progress "Scanning Wi-Fi networks…"
+                         :refresh :current :action {:call :wifi/scan}}]}
          :more {:items [{:label "Alpha" :action {:exec ["false"]}}
                         {:label "Beta" :action {:exec ["true"]}}]}}}
 EDN
+cat >"$work/nmcli" <<'SH'
+#!/bin/sh
+case "$*" in
+  *'list --rescan yes') sleep 0.8; touch "$XDG_RUNTIME_DIR/finished" ;;
+  *) exit 1 ;;
+esac
+SH
+chmod +x "$work/nmcli"
+cat >"$work/live.edn" <<'EDN'
+{:menus {:main {:items [{:label "Open" :action {:menu :child}}]}
+         :child {:items []} :focus {:items []}}}
+EDN
+cat >"$work/systemctl" <<'SH'
+#!/bin/sh
+case "$*" in
+  *backup.service) sleep .4; echo active ;;
+  *) exit 1 ;;
+esac
+SH
+chmod +x "$work/systemctl"
 for scale in 1.5 2; do
   echo "output \"winit\" { scale $scale; }" >"$work/config.kdl"
   XDG_RUNTIME_DIR="$work" XDG_CONFIG_HOME="$work" XDG_CACHE_HOME="$work/cache" \
-    timeout 18 xvfb-run -a -s '-screen 0 1920x1200x24' bash -seu -- "$scale" <<'SH'
+    timeout 22 xvfb-run -a -s '-r -screen 0 1920x1200x24' bash -seu -- "$scale" <<'SH'
 unset WAYLAND_DISPLAY NIRI_SOCKET
 cd "$CLONCHER_ROOT"
 d=$XDG_RUNTIME_DIR
@@ -52,5 +74,62 @@ rc=0
 wait "$app" || rc=$?
 [[ $rc == 1 ]]
 echo "Nested Niri: $1× rendering, submenu, inside click, typing and outside dismissal passed"
+# Xvfb -r disables X11 synthesis: each key is one Wayland press/release.
+# Extra frames must come from the adapter's repeat timer.
+: >"$d/wire"
+WAYLAND_DEBUG=client "$d/display" ec run -I enchant enchant/display_main.ec more 2>"$d/wire" & app=$!
+frame 1
+grep -q 'repeat_info(' "$d/wire"
+for held in Down Up a BackSpace; do
+  before=$(grep -c '\.attach(wl_buffer' "$d/wire")
+  xdotool keydown "$held"
+  frame "$((before+4))"
+  xdotool keyup "$held"
+  sleep .12
+  after=$(grep -c '\.attach(wl_buffer' "$d/wire")
+  sleep .15
+  [[ $(grep -c '\.attach(wl_buffer' "$d/wire") == "$after" ]]
+done
+[[ $(grep -c 'wl_keyboard.*\.key(' "$d/wire") == 8 ]]
+xdotool key Escape
+rc=0
+wait "$app" || rc=$?
+[[ $rc == 1 ]]
+echo "Nested Niri: $1× held arrows, text and Backspace repeat until release"
+rm -f "$d/finished"
+: >"$d/wire"
+PATH="$d:$PATH" WAYLAND_DEBUG=client "$d/display" ec run -I enchant enchant/display_main.ec wifi 2>"$d/wire" & app=$!
+frame 1
+xdotool key Return
+frame 6
+[[ ! -f $d/finished ]]
+for i in {1..100}; do [[ -f $d/finished ]] && break; sleep .04; done
+[[ -f $d/finished ]]
+sleep .25
+count=$(grep -c '\.attach(wl_buffer' "$d/wire")
+sleep .2
+[[ $(grep -c '\.attach(wl_buffer' "$d/wire") == "$count" ]]
+xdotool key Escape
+rc=0
+wait "$app" || rc=$?
+[[ $rc == 1 ]]
+echo "Nested Niri: $1× Wi-Fi scan animates only while pending"
+: >"$d/wire"
+PATH="$d:$PATH" CLONCHER_CONFIG="$d/live.edn" CLONCHER_DOTFILES="$d" WAYLAND_DEBUG=client \
+  "$d/display" ec run -I enchant enchant/display_main.ec 2>"$d/wire" & app=$!
+frame 1
+# The status probe is still running. A shortcut prefix must not be
+# interrupted by a refresh. Cancelling the prefix lets the update through.
+xdotool key semicolon
+frame 2
+sleep .6
+[[ $(grep -c '\.attach(wl_buffer' "$d/wire") == 2 ]]
+xdotool key Escape
+frame 4
+xdotool key Escape
+rc=0
+wait "$app" || rc=$?
+[[ $rc == 1 ]]
+echo "Nested Niri: $1× live updates defer to shortcut entry"
 SH
 done

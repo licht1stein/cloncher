@@ -4,6 +4,7 @@
 #include <json-c/json.h>
 #include <math.h>
 #include <pango/pangocairo.h>
+#include <cairo-ft.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -40,6 +41,10 @@ static int mouse_x, mouse_y;
 static bool hovering;
 static struct xkb_state *state;
 static GQueue events = G_QUEUE_INIT;
+// Defaults for seats older than wl_keyboard.repeat_info (version 4).
+static int repeat_rate = 25, repeat_delay = 400;
+static uint32_t repeat_code;
+static gint64 repeat_at;
 
 static json_object *at(json_object *a, size_t i) {
     return json_object_array_get_idx(a, i);
@@ -61,6 +66,31 @@ static bool color(cairo_t *cr, const char *s) {
     return true;
 }
 
+// Avoid a fontconfig search for simple menu text. Pango still handles
+// shaping, missing glyphs, fallback fonts and ellipsizing.
+static FT_Library ft;
+static FT_Face face;
+static cairo_font_face_t *font_face;
+static bool simple_text(cairo_t *cr, double x, double y, double w, double size, const char *s) {
+    if (!font_face) return false;
+    for (const char *p = s; *p; p = g_utf8_next_char(p)) {
+        gunichar c = g_utf8_get_char(p);
+        if (!(g_unichar_isprint(c) && (c < 128 || c == 0x2026 || c == 0x276f ||
+              c == 0x00b7 || c == 0x21b5 || g_unichar_type(c) == G_UNICODE_PRIVATE_USE))
+            || !FT_Get_Char_Index(face, c)) return false;
+    }
+    cairo_set_font_face(cr, font_face);
+    cairo_set_font_size(cr, size);
+    cairo_text_extents_t ext;
+    cairo_text_extents(cr, s, &ext);
+    if (ext.x_advance > w) return false;
+    cairo_font_extents_t metrics;
+    cairo_font_extents(cr, &metrics);
+    cairo_move_to(cr, x, y + metrics.ascent);
+    cairo_show_text(cr, s);
+    return true;
+}
+
 static bool draw(cairo_surface_t *image, json_object *commands) {
     cairo_t *cr = cairo_create(image);
     if (!png) {
@@ -68,11 +98,8 @@ static bool draw(cairo_surface_t *image, json_object *commands) {
                     (double)cairo_image_surface_get_height(image) / canvas_h);
         cairo_translate(cr, panel_x, panel_y);
     }
-    PangoLayout *layout = pango_cairo_create_layout(cr);
-    PangoFontDescription *font = pango_font_description_new();
-    pango_font_description_set_family(font, "JetBrainsMono Nerd Font, JetBrains Mono, monospace");
-    pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
-    pango_layout_set_single_paragraph_mode(layout, TRUE);
+    PangoLayout *layout = NULL;
+    PangoFontDescription *font = NULL;
     bool ok = true;
     for (size_t i = 0; i < json_object_array_length(commands); i++) {
         json_object *cmd = at(commands, i);
@@ -91,8 +118,24 @@ static bool draw(cairo_surface_t *image, json_object *commands) {
             cairo_arc(cr, x+r, y+h-r, r, M_PI_2, M_PI);
             cairo_arc(cr, x+r, y+r, r, M_PI, 3*M_PI_2);
             cairo_fill(cr);
+        } else if (!strcmp(str(cmd, 0), "spinner") && color(cr, str(cmd, 6))) {
+            double angle = (g_get_monotonic_time() % 900000) * (2 * M_PI / 900000.);
+            cairo_save(cr);
+            cairo_set_line_width(cr, h);
+            cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+            cairo_arc(cr, x, y, w, angle, angle + 1.45 * M_PI);
+            cairo_stroke(cr);
+            cairo_restore(cr);
         } else if (!strcmp(str(cmd, 0), "text") && color(cr, str(cmd, 5))) {
             if (w <= 0 || h <= 0) continue;
+            if (simple_text(cr, x, y, w, h, str(cmd, 6))) continue;
+            if (!layout) {
+                layout = pango_cairo_create_layout(cr);
+                font = pango_font_description_new();
+                pango_font_description_set_family(font, "JetBrainsMono Nerd Font, JetBrains Mono, monospace");
+                pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+                pango_layout_set_single_paragraph_mode(layout, TRUE);
+            }
             pango_font_description_set_absolute_size(font, h * PANGO_SCALE);
             pango_layout_set_font_description(layout, font);
             pango_layout_set_width(layout, pango_units_from_double(w));
@@ -104,8 +147,10 @@ static bool draw(cairo_surface_t *image, json_object *commands) {
             break;
         }
     }
-    pango_font_description_free(font);
-    g_object_unref(layout);
+    if (layout) {
+        pango_font_description_free(font);
+        g_object_unref(layout);
+    }
     ok = ok && cairo_status(cr) == CAIRO_STATUS_SUCCESS;
     cairo_destroy(cr);
     cairo_surface_flush(image);
@@ -118,18 +163,24 @@ static void released(void *data, struct wl_buffer *buffer) {
 static const struct wl_buffer_listener release_listener = {released};
 
 // Each commit gets fresh storage. The compositor holds its own mapping until release.
-static bool submit(int w, int h, json_object *commands) {
+static bool submit(json_object *frame) {
+    int w = json_object_get_int(at(frame, 1)), h = json_object_get_int(at(frame, 2));
+    json_object *commands = at(frame, 3);
+    // Center the regular menu, not the combined menu and live actions.
+    int extra = json_object_get_int(at(frame, 4));
+    if (extra < 0 || extra > h) return false;
     if (png) {
         cairo_surface_t *image = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
         bool ok = draw(image, commands) && cairo_surface_write_to_png(image, png) == CAIRO_STATUS_SUCCESS;
         cairo_surface_destroy(image);
         return ok;
     }
-    int old_w = panel_w, old_h = panel_h;
+    int old_w = panel_w, old_h = panel_h, old_y = panel_y;
     panel_w = w;
     panel_h = h;
     panel_x = (canvas_w - panel_w) / 2;
-    panel_y = (canvas_h - panel_h) / 2;
+    panel_y = (canvas_h - (panel_h - extra)) / 2 - extra;
+    if (extra && panel_h <= canvas_h) panel_y = MAX(0, panel_y);
     // Same mapping as surface.gpu.wayland/phys-dims and present-fb!:
     // round once at the buffer boundary. Input and scene stay logical.
     w = (canvas_w * scale120 + 60) / 120;
@@ -162,9 +213,9 @@ static bool submit(int w, int h, json_object *commands) {
     } else {
         // The transparent margins haven't changed. Include the old panel
         // when results shrink, plus one logical pixel for fractional edges.
-        int dw = MAX(old_w, panel_w), dh = MAX(old_h, panel_h);
-        wl_surface_damage(surface, (canvas_w - dw) / 2 - 1, (canvas_h - dh) / 2 - 1,
-                          dw + 2, dh + 2);
+        int dw = MAX(old_w, panel_w), top = MIN(old_y, panel_y);
+        int bottom = MAX(old_y + old_h, panel_y + panel_h);
+        wl_surface_damage(surface, (canvas_w - dw) / 2 - 1, top - 1, dw + 2, bottom - top + 2);
     }
     wl_surface_commit(surface);
     redraw = false;
@@ -189,6 +240,7 @@ static const struct {
 } layer_events = {configure, closed};
 
 static void keymap(void *data, struct wl_keyboard *kb, uint32_t fmt, int fd, uint32_t size) {
+    repeat_at = 0;
     void *map = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
     if (map == MAP_FAILED) { failed = true; return; }
@@ -206,14 +258,19 @@ static void enter(void *data, struct wl_keyboard *kb, uint32_t serial, struct wl
     focused = surface && s == surface;
 }
 static void leave(void *data, struct wl_keyboard *kb, uint32_t serial, struct wl_surface *s) {
+    repeat_at = 0;
     if (surface && s == surface) cancelled = true;
 }
-static void key(void *data, struct wl_keyboard *kb, uint32_t serial, uint32_t t, uint32_t code, uint32_t action) {
-    if (!focused || !state || action != WL_KEYBOARD_KEY_STATE_PRESSED) return;
+static void repeat_info(void *data, struct wl_keyboard *kb, int32_t rate, int32_t delay) {
+    repeat_rate = MAX(0, rate);
+    repeat_delay = MAX(0, delay);
+    repeat_at = 0;
+}
+static void queue_key(uint32_t code, bool repeated) {
     xkb_keysym_t sym = xkb_state_key_get_one_sym(state, code + 8);
     // Keep typeahead, but never queue a second activation or one during worker work.
     if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
-        if (!waiting || enter_queued || !g_queue_is_empty(&events)) return;
+        if (repeated || !waiting || enter_queued || !g_queue_is_empty(&events)) return;
         enter_queued = true;
     }
     char name[128], text[8] = "";
@@ -227,14 +284,35 @@ static void key(void *data, struct wl_keyboard *kb, uint32_t serial, uint32_t t,
     for (int i = 0; i < 3; i++)
         json_object_array_add(event, json_object_new_boolean(
             xkb_state_mod_name_is_active(state, mods[i], XKB_STATE_MODS_EFFECTIVE) > 0));
+    json_object_array_add(event, json_object_new_boolean(repeated));
     g_queue_push_tail(&events, event);
+}
+static void key(void *data, struct wl_keyboard *kb, uint32_t serial, uint32_t t, uint32_t code, uint32_t action) {
+    if (action == WL_KEYBOARD_KEY_STATE_RELEASED) {
+        if (code == repeat_code) repeat_at = 0;
+        return;
+    }
+    if (!focused || !state || action != WL_KEYBOARD_KEY_STATE_PRESSED) return;
+    // Let XKB decide which physical keys repeat. Resolve the symbol and
+    // modifiers again on each tick (e.g. Shift released while typing).
+    if (xkb_keymap_key_repeats(xkb_state_get_keymap(state), code + 8)) {
+        xkb_keysym_t sym = xkb_state_key_get_one_sym(state, code + 8);
+        repeat_at = 0;
+        if (repeat_rate && sym != XKB_KEY_Return && sym != XKB_KEY_KP_Enter &&
+            sym != XKB_KEY_Escape) {
+            repeat_code = code;
+            repeat_at = g_get_monotonic_time() + (gint64)repeat_delay * 1000;
+        }
+    }
+    queue_key(code, false);
 }
 static void modifiers(void *data, struct wl_keyboard *kb, uint32_t serial, uint32_t depressed,
                       uint32_t latched, uint32_t locked, uint32_t group) {
     if (state) xkb_state_update_mask(state, depressed, latched, locked, 0, 0, group);
 }
 static const struct wl_keyboard_listener keys = {
-    .keymap = keymap, .enter = enter, .leave = leave, .key = key, .modifiers = modifiers
+    .keymap = keymap, .enter = enter, .leave = leave, .key = key, .modifiers = modifiers,
+    .repeat_info = repeat_info
 };
 static void motion(void *data, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
     mouse_x = wl_fixed_to_int(x);
@@ -263,7 +341,18 @@ static void button(void *data, struct wl_pointer *p, uint32_t serial, uint32_t t
         g_queue_push_tail(&events, event);
     }
 }
-static void axis(void *data, struct wl_pointer *p, uint32_t t, uint32_t dir, wl_fixed_t value) {}
+static void move_selection(bool down) {
+    json_object *event = json_object_new_array();
+    json_object_array_add(event, json_object_new_string(down ? "Down" : "Up"));
+    json_object_array_add(event, json_object_new_string(""));
+    json_object_array_add(event, json_object_new_boolean(false));
+    json_object_array_add(event, json_object_new_boolean(false));
+    g_queue_push_tail(&events, event);
+}
+static void axis(void *data, struct wl_pointer *p, uint32_t t, uint32_t dir, wl_fixed_t value) {
+    if (hovering && waiting && value && dir == WL_POINTER_AXIS_VERTICAL_SCROLL &&
+        g_queue_is_empty(&events)) move_selection(value > 0);
+}
 static const struct wl_pointer_listener pointer_events = {
     .enter = pointer_enter, .leave = pointer_leave, .motion = motion, .button = button, .axis = axis
 };
@@ -278,7 +367,8 @@ static void capabilities(void *data, struct wl_seat *s, uint32_t caps) {
         wl_keyboard_add_listener(keyboard, &keys, NULL);
     }
 }
-static const struct wl_seat_listener seat_events = {.capabilities = capabilities};
+static void seat_name(void *data, struct wl_seat *s, const char *name) {}
+static const struct wl_seat_listener seat_events = {.capabilities = capabilities, .name = seat_name};
 static void set_scale(int scale) {
     if (scale >= 120 && scale <= 960 && scale != scale120) {
         scale120 = scale;
@@ -308,7 +398,7 @@ static void global(void *data, struct wl_registry *r, uint32_t id, const char *n
     else if (!strcmp(name, shell_interface.name)) shell = wl_registry_bind(r, id, &shell_interface, 1);
     else if (!benchmark && !seat && !strcmp(name, "wl_seat")) {
         seat_id = id;
-        seat = wl_registry_bind(r, id, &wl_seat_interface, 1);
+        seat = wl_registry_bind(r, id, &wl_seat_interface, MIN(4u, version));
         wl_seat_add_listener(seat, &seat_events, NULL);
     }
 }
@@ -361,13 +451,29 @@ static void hide(void) {
     role = NULL;
     surface = NULL;
     focused = configured = enter_queued = hovering = false;
+    repeat_at = 0;
     while (!g_queue_is_empty(&events)) json_object_put(g_queue_pop_head(&events));
     if (display && wl_display_flush(display) < 0) failed = true;
 }
 
+// One read-only status batch per invocation. Start only after submitting
+// the menu, and multiplex its stdout with input rather than blocking on it.
+static int start_status(json_object *batch) {
+    const char *root = getenv("CLONCHER_ROOT");
+    if (!root) return -1;
+    char *script = g_build_filename(root, "enchant/host/probes.py", NULL);
+    char *argv[] = {"/usr/bin/python3", "-S", script,
+                    (char *)json_object_to_json_string_ext(batch, JSON_C_TO_STRING_PLAIN), NULL};
+    int fd = -1;
+    g_spawn_async_with_pipes(NULL, argv, NULL, G_SPAWN_STDERR_TO_DEV_NULL,
+                             NULL, NULL, NULL, NULL, &fd, NULL, NULL);
+    g_free(script);
+    return fd;
+}
+
 // The worker waits for one reply per line. Keep dispatching even while it computes.
 static int run(int from, FILE *to) {
-    struct pollfd fds[] = {{from, POLLIN, 0}, {-1, POLLIN, 0}};
+    struct pollfd fds[] = {{from, POLLIN, 0}, {-1, POLLIN, 0}, {-1, POLLIN, 0}};
     if (!png) {
         display = wl_display_connect(NULL);
         if (!display) return 2;
@@ -378,11 +484,14 @@ static int run(int from, FILE *to) {
         fds[1].fd = wl_display_get_fd(display);
     }
     GString *line = g_string_new(NULL);
+    GString *status = NULL;
+    bool collect = false;
     json_object *frame = NULL, *last = NULL;
+    gint64 next_tick = 0;
     int result = 2, w = 0, h = 0;
     while (!failed && !cancelled) {
         if (frame && (png || configured)) {
-            if (!submit(w, h, at(frame, 3))) break;
+            if (!submit(frame)) break;
             if (benchmark) {
                 struct timespec now;
                 clock_gettime(CLOCK_MONOTONIC, &now);
@@ -393,9 +502,14 @@ static int run(int from, FILE *to) {
             json_object_put(last);
             last = frame;
             frame = NULL;
-            waiting = strcmp(str(last, 0), "pending") != 0;
+            if (!status && json_object_is_type(at(last, 6), json_type_array)) {
+                status = g_string_new(NULL);
+                fds[2].fd = start_status(at(last, 6));
+            }
+            waiting = !strcmp(str(last, 0), "frame");
+            next_tick = !strcmp(str(last, 0), "progress") ? g_get_monotonic_time() + 50000 : 0;
             if (!waiting && (fputs("true\n", to) < 0 || fflush(to))) { result = -1; break; }
-        } else if (redraw && last && configured && !submit(w, h, at(last, 3))) {
+        } else if (redraw && last && configured && !submit(last)) {
             break;
         }
         if (waiting && !g_queue_is_empty(&events)) {
@@ -406,13 +520,51 @@ static int run(int from, FILE *to) {
             json_object_put(event);
             if (n < 0 || fflush(to)) { result = -1; break; }
             waiting = false;
+        } else if (status && fds[2].fd < 0 &&
+                   (collect || (waiting && json_object_get_boolean(at(last, 5))))) {
+            json_object *replies = json_tokener_parse(status->str);
+            const char *json = json_object_is_type(replies, json_type_array)
+                ? json_object_to_json_string_ext(replies, JSON_C_TO_STRING_PLAIN) : "[]";
+            int n = fprintf(to, collect ? "%s\n" : "[\"Status\",%s]\n", json);
+            json_object_put(replies);
+            g_string_free(status, TRUE);
+            status = NULL;
+            waiting = collect = false;
+            if (n < 0 || fflush(to)) { result = -1; break; }
         }
         if (display && wl_display_flush(display) < 0) break;
-        if (poll(fds, 2, -1) < 0) {
+        // The worker is blocked in the scan. Animate without asking it for
+        // more frames, and stop ticking as soon as the results arrive.
+        gint64 deadline = waiting ? repeat_at : next_tick;
+        int delay = deadline ? MAX(0, (deadline - g_get_monotonic_time() + 999) / 1000) : -1;
+        if (poll(fds, 3, delay) < 0) {
             if (errno == EINTR) continue;
             break;
         }
         if (fds[1].revents && wl_display_dispatch(display) < 0) break;
+        // Process a pending release first. Never accumulate missed repeats
+        // while the worker is busy, or replay navigation after key-up.
+        if (waiting && repeat_at && g_queue_is_empty(&events) && !cancelled && !failed) {
+            gint64 now = g_get_monotonic_time();
+            if (now >= repeat_at) {
+                queue_key(repeat_code, true);
+                repeat_at = now + MAX(1000, G_USEC_PER_SEC / repeat_rate);
+            }
+        }
+        if (fds[2].revents) {
+            char chunk[8192];
+            ssize_t len = read(fds[2].fd, chunk, sizeof chunk);
+            if (len > 0) g_string_append_len(status, chunk, len);
+            if ((len <= 0 && !(len < 0 && errno == EINTR)) || status->len > 4194304) {
+                close(fds[2].fd);
+                fds[2].fd = -1;
+            }
+        }
+        if (next_tick && !fds[0].revents && !cancelled && !failed &&
+            g_get_monotonic_time() >= next_tick) {
+            if (!submit(last)) break;
+            next_tick = g_get_monotonic_time() + 50000;
+        }
         if (!fds[0].revents || cancelled || failed) continue;
         char buf[8192];
         ssize_t n = read(from, buf, sizeof buf);
@@ -424,6 +576,12 @@ static int run(int from, FILE *to) {
         frame = json_tokener_parse(line->str);
         g_string_truncate(line, 0);
         if (!json_object_is_type(frame, json_type_array)) break;
+        if (!strcmp(str(frame, 0), "collect") && status) {
+            collect = true;
+            json_object_put(frame);
+            frame = NULL;
+            continue;
+        }
         if (!strcmp(str(frame, 0), "typeahead")) {
             // Only drain consecutive printable edits; shortcuts, navigation
             // and control keys stay in order and never become query text.
@@ -446,6 +604,7 @@ static int run(int from, FILE *to) {
             continue;
         }
         if (!strcmp(str(frame, 0), "hide")) {
+            next_tick = 0;
             hide();
             json_object_put(last);
             last = NULL;
@@ -454,7 +613,8 @@ static int run(int from, FILE *to) {
             if (fputs("true\n", to) < 0 || fflush(to)) { result = -1; break; }
             continue;
         }
-        if ((strcmp(str(frame, 0), "frame") && strcmp(str(frame, 0), "pending")) ||
+        if ((strcmp(str(frame, 0), "frame") && strcmp(str(frame, 0), "pending") &&
+             strcmp(str(frame, 0), "progress")) ||
             !json_object_is_type(at(frame, 3), json_type_array)) break;
         w = json_object_get_int(at(frame, 1));
         h = json_object_get_int(at(frame, 2));
@@ -464,39 +624,20 @@ static int run(int from, FILE *to) {
     }
     json_object_put(frame);
     json_object_put(last);
+    if (fds[2].fd >= 0) close(fds[2].fd);
+    if (status) g_string_free(status, TRUE);
     g_string_free(line, TRUE);
     return cancelled ? 1 : result;
 }
 
-int main(int argc, char **argv) {
-    int i = 1;
-    if (argc > 1 && !strcmp(argv[1], "--benchmark")) { benchmark = true; i++; }
-    else if (argc > 1 && !strcmp(argv[1], "--png")) { png = argv[2]; i += 2; }
-    if (i >= argc) return 2;
-    int in[2], out[2];
-    if (pipe2(in, O_CLOEXEC) || pipe2(out, O_CLOEXEC)) return 2;
-    pid_t pid = fork();
-    if (pid < 0) return 2;
-    if (!pid) {
-        if (dup2(in[0], STDIN_FILENO) < 0 || dup2(out[1], STDOUT_FILENO) < 0) _exit(2);
-        execvp(argv[i], argv + i);
-        perror(argv[i]);
-        _exit(127);
-    }
-    close(in[0]);
-    close(out[1]);
-    signal(SIGPIPE, SIG_IGN);
-    FILE *to = fdopen(in[1], "w");
-    int result = to ? run(out[0], to) : 2;
-    if (result >= 0) kill(pid, SIGTERM);
-    if (to) fclose(to);
-    else close(in[1]);
-    close(out[0]);
+int display_run(int from, FILE *to, bool measure, const char *path) {
+    benchmark = measure;
+    png = path;
+    if (!FT_Init_FreeType(&ft) && !FT_New_Face(ft, FONT_PATH, 0, &face))
+        font_face = cairo_ft_font_face_create_for_ft_face(face, 0);
+    int result = run(from, to);
     hide();
     xkb_state_unref(state);
     if (display) wl_display_disconnect(display);
-    int status;
-    while (waitpid(pid, &status, 0) < 0) if (errno != EINTR) return 2;
-    if (result >= 0) return result;
-    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    return result;
 }

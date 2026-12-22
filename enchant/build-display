@@ -10,6 +10,8 @@ for file in stable/viewporter/viewporter staging/fractional-scale/fractional-sca
   wayland-scanner client-header "$protocols/$file.xml" "$tmp/${file##*/}.h"
   wayland-scanner private-code "$protocols/$file.xml" "$tmp/${file##*/}.c"
 done
-"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter -I"$tmp" \
-  enchant/host/display.c "$tmp"/*.c -o "$out" \
-  $(pkg-config --cflags --libs wayland-client xkbcommon pangocairo json-c) -lm
+font=$(fc-match -f '%{file}' 'JetBrainsMono Nerd Font')
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter -I"$tmp" "-DFONT_PATH=\"$font\"" \
+  -fPIC -shared -Wl,-z,defs enchant/host/display.c "$tmp"/*.c -o "$(dirname "$out")/display.so" \
+  $(pkg-config --cflags --libs wayland-client xkbcommon pangocairo cairo-ft freetype2 json-c) -lm
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra enchant/host/start.c -ldl -o "$out"

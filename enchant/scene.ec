@@ -1,4 +1,4 @@
-(ns scene (:require [clojure.string :as s]))
+(ns scene (:require [ec.str :as s] [apps :as apps]))
 
 (def defaults
   {"terminal_background" "#0a1512" "terminal_foreground" "#dae5df"
@@ -23,18 +23,35 @@
 (defn- text [x y w size token value]
   ["text" x y w size (color token) (s/replace (str value) #"[\r\n\t\x00]" " ")])
 
+;; Only load visible artwork. Never interpret a desktop Icon field as a
+;; path to read: even absolute names are escaped into the local asset cache.
+(def icon-cache (atom {}))
+(defn- artwork [icon]
+  (if (contains? @icon-cache icon) (get @icon-cache icon)
+    (let [spans (try (ec.data.json/decode (slurp (apps/icon-path icon)))
+                     (catch _ nil))]
+      (swap! icon-cache assoc icon spans)
+      spans)))
+
+(defn- app-icon [icon label mid selected]
+  (if-let [spans (seq (artwork icon))]
+    [["icon" 18 (- mid 10) 20 20
+      (color (if selected "terminal_selection_bg" "terminal_background")) [icon spans]]]
+    [(box 18 (- mid 10) 20 20 5 (color "primary"))
+     (text 24 (- mid 7) 14 12 "on_primary" (s/upper-case (or (first (seq label)) "?")))]))
+
 (defn- panel [width height radius]
   [(box 0 0 width height radius (str (color "outline_variant") "ab"))
    (box 1 1 (- width 2) (- height 2) (dec radius) (str (color "terminal_background") "de"))])
 
-(defn- entry [query cursor title]
+(defn- entry [query cursor title y]
   (let [chars (vec (seq query))
         end (min (count chars) (max 0 (or cursor (count chars))))
         start (max 0 (- end 73))
         value (if (seq chars) (s/join "" (subvec chars start)) (str title "…"))]
-    [(text 13 10 16 15 "primary" "❯")
-     (text 30 11 596 13 (if (seq chars) "terminal_foreground" "terminal_bright_black") value)
-     (box (+ 29 (* 8 (- end start))) 11 1 18 0 (color "terminal_foreground"))]))
+    [(text 13 (+ y 10) 16 15 "primary" "❯")
+     (text 30 (+ y 11) 596 13 (if (seq chars) "terminal_foreground" "terminal_bright_black") value)
+     (box (+ 29 (* 8 (- end start))) (+ y 11) 1 18 0 (color "terminal_foreground"))]))
 
 (defn- mode-label [mode title root? query]
   (or (when (or root? (= mode "expression"))
@@ -45,11 +62,12 @@
         (s/upper-case (s/replace mode "-" " ")))
       (if root? "" (if (seq title) (s/upper-case title) "PICK"))))
 
-(defn- footer [{:keys [message matches pos query jump codes pending]} y mode]
+(defn- footer [{:keys [message matches pos query jump codes pending progress]} y mode]
   (let [n (count matches)
         [_ _ _ action alt] (get-in message [8 (get matches pos)])
         error (when (= query (get message 5)) (get message 13))
         hint (cond
+               progress "Waiting for scan results…"
                pending "Searching…"
                (seq error) error
                (some? jump) (str "Select label " jump " · Esc cancel")
@@ -59,7 +77,11 @@
                                                   (when (get message 7) "⌫ back")
                                                   (if (seq codes) ";label select" "↵ select")])))
         badge (if (seq mode) (+ 20 (* 8 (min 24 (count (seq mode))))) 0)
-        total (when (and (= mode "APPS") (> n 0)) (str n "/" (count (get message 3))))
+        total (cond
+                (= "wifi" (get message 11))
+                (let [networks (count (filter #(get-in message [14 % 4]) matches))]
+                  (str networks (if (= 1 networks) " network" " networks")))
+                (and (= mode "APPS") (> n 0)) (str n "/" (count (get message 3))))
         right (- 630 (* 8 (count total)))]
     (concat [(box 1 y 638 21 10 (str (color "surface_container_low") "78"))]
             (when (seq mode)
@@ -71,10 +93,13 @@
                    (if (seq error) "error" "terminal_bright_black") hint)]
             (when total [(text right (+ y 2) (- 632 right) 13 "terminal_foreground" total)]))))
 
+(defn preview-path [{:keys [mode message matches pos]}]
+  (when (= mode "files") (get-in message [10 (get matches pos)])))
+
 ;; Details and ranking use source indices; shortcuts use unscrolled match positions.
-(defn- row [{:keys [message matches pos codes jump]} [y commands hits] i]
+(defn- row [{:keys [message matches pos codes jump progress live-count] :as state} [y commands hits] i]
   (let [index (get matches i)
-        prior (get matches (dec i))
+        prior (when (not= i live-count) (get matches (dec i)))
         [icon label subtitle _ _ section app] (get-in message [8 index])
         previous (get-in message [8 prior])
         network (get-in message [14 index 4])
@@ -84,42 +109,59 @@
                                (not= (boolean network) (boolean (get ranking 4)))))
         gap (cond divider 13 (and prior (> (or section 0) (or (get previous 5) 0))) 1 :else 0)
         top (+ y gap)
-        emoji (and (not network) (not app) (re-find #"[←-⯿🀀-🫿]" (str icon)))
-        glyph (if (and app (re-find #"^(/|[\x00-\x7f]+$)" (str icon))) "" icon)
+        emoji (and (>= i (or live-count 0)) (not network) (not app) (re-find #"[←-⯿🀀-🫿]" (str icon)))
         height (cond app 27 emoji 41 :else 24)
         mid (+ top (quot height 2))
         selected (= i pos)
+        busy (and selected progress)
         code (or (get codes i) "")
         prefix (or jump "")
         suffix (when (s/starts-with? code prefix) (subs code (count prefix)))
-        sub-width (min 288 (* 8 (count (seq subtitle))))
-        left (- 586 sub-width)]
+        preview (preview-path state)
+        edge (if preview 362 626)
+        sub-width (min (if preview 96 288) (* 8 (count (seq subtitle))))
+        left (- edge 40 sub-width)
+        background (if selected (conj commands (box 6 top (+ edge 2) height 5 (color "terminal_selection_bg")))
+                       commands)]
     [(+ top height)
-     (into commands
+     (into (if (and app (not busy)) (into background (app-icon icon label mid selected)) background)
            (remove nil?
-             [(when divider (box 14 (+ y 6) 612 1 0 (str (color "outline_variant") "ab")))
-              (when selected (box 6 top 628 height 5 (color "terminal_selection_bg")))
-              (when (seq glyph)
-                (text (if emoji 14 21) (- mid (if emoji 17 11)) 32 (if emoji 26 16) "primary" glyph))
+             [(when divider (box 14 (+ y 6) (- edge 14) 1 0 (str (color "outline_variant") "ab")))
+              (cond busy ["spinner" 28 mid 6 2 0 (color "primary")]
+                    (and (not app) (seq icon))
+                    (text (if emoji 14 21) (- mid (if emoji 17 11)) 32 (if emoji 26 16) "primary" icon))
               (text 53 (- mid 9) (- left 62) 13
                     (cond (= network "connected") "primary"
                           selected "terminal_selection_fg" :else "terminal_foreground")
-                    (or label (get-in message [3 index])))
+                    (or busy label (get-in message [3 index])))
               (when (seq subtitle) (text left (- mid 9) (+ sub-width 2) 13 "terminal_bright_black" subtitle))
               (when (seq suffix)
                 (let [w (min 32 (+ 2 (* 6 (count (seq suffix)))))]
-                  (text (- 626 w) (- mid 7) w 10 "terminal_bright_black" suffix)))]))
+                  (text (- edge w) (- mid 7) w 10 "terminal_bright_black" suffix)))]))
      (conj hits [top (+ top height) i])]))
 
-(defn- layout [{:keys [matches pos] :as state}]
-  (let [n (count matches)
-        start (max 0 (min (- n 9) (- (or pos 0) 4)))]
-    (reduce (partial row state) [40 [] []] (range start (min n (+ start 9))))))
+(defn- layout [{:keys [matches pos live-count message query pending] :as state}]
+  ;; Keep the whole main menu visible, including during the first key's
+  ;; pending frame. Only search results and submenus use a nine-row page.
+  ;; Keep the two nearest actions visible; Up scrolls through older ones.
+  (let [n (count matches) live (or live-count 0) pos (or pos 0)
+        first-live (max 0 (min (- live 2) pos))
+        [end actions hits] (reduce (partial row state) [6 [] []]
+                                   (range first-live (min live (+ first-live 2))))
+        extra (if (pos? live) (+ end 6) 0)
+        above (if (pos? live)
+                (conj actions (box 14 (dec extra) 612 1 0 (str (color "outline_variant") "ab")))
+                actions)
+        main? (and (= "pick" (first message)) (some? (get message 2))
+                   (or pending (empty? (s/trim query))))
+        start (if main? live (max live (min (- n 9) (- pos 4))))]
+    (conj (reduce (partial row state) [(+ extra 40) above hits]
+                  (range start (if main? n (min n (+ start 9))))) extra)))
 
 (defn hit [state x y]
-  (when (and (>= x 6) (< x 634))
+  (when (and (>= x 6) (< x (if (preview-path state) 370 634)))
     (some (fn [[top bottom i]] (when (and (>= y top) (< y bottom)) i))
-          (last (layout state)))))
+          (nth (layout state) 2))))
 
 ;; Wrap by codepoint, keeping the insertion point visible on a six-line page.
 (defn- note-lines [draft cursor]
@@ -155,15 +197,31 @@
                          (if (seq error) error (str words (if (= words 1) " word" " words"))))
                    (text 566 203 140 12 "on_surface_variant" "Ctrl Enter  save")]))]))
 
+(defn- preview-pane [path [loaded detail lines image] line]
+  (let [ready (= path loaded)]
+    (concat [(box 373 40 259 300 8 (color "surface_container_low"))
+             (text 384 48 237 12 "on_surface_variant" (if ready detail "Loading preview…"))]
+            (when ready
+              (if (seq image) image
+                (mapcat (fn [[i value]]
+                          [(text 383 (+ 73 (* i 16)) 20 11 "terminal_bright_black" (str (+ line i 1)))
+                           (text 405 (+ 73 (* i 16)) 217 11 "terminal_foreground" value)])
+                        (map-indexed vector (take 16 (drop line lines)))))))))
+
 (defn frame [{:keys [message matches pos query cursor mode] :as state}]
   (if (= mode "note") (note state)
     (let [input (= mode "input")
           root (some? (get message 2))
           title (s/trim (s/replace (str (get message 1)) #"…+$" ""))
           placeholder (cond root "Search" (seq title) title :else "Filter")
-          [bottom rows] (layout state)
-          height (if input 41 (+ bottom 22))]
-      ["frame" 640 height
-       (vec (concat (panel 640 height 12) (entry query cursor placeholder)
-                    (when-not input
-                      (concat rows (footer state bottom (mode-label mode title root query))))))])))
+          [bottom rows _ extra] (layout state)
+          path (preview-path state)
+          bottom (if path (max 346 bottom) bottom)
+          height (if input 41 (+ bottom 22))
+          frame ["frame" 640 height
+                 (vec (concat (panel 640 height 12) (entry query cursor placeholder extra)
+                              (when-not input
+                                (concat rows
+                                        (when path (preview-pane path (:sample state) (or (:line state) 0)))
+                                        (footer state bottom (mode-label mode title root query))))))]]
+      (if (pos? extra) (conj frame extra) frame))))

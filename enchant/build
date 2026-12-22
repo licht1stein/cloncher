@@ -7,6 +7,7 @@ stage=$(mktemp -d target/enchant-stage.XXXXXXXX)
 trap 'rm -rf -- "$stage"' EXIT
 
 install -Dm755 bin/cloncher-ec "$stage/bin/cloncher-ec"
+install -Dm755 enchant/build-icons "$stage/enchant/build-icons"
 install -Dm644 resources/cloncher/default.edn "$stage/resources/cloncher/default.edn"
 for module in enchant/*.ec; do
   [[ $module == *_test.ec ]] || install -Dm644 "$module" "$stage/$module"
@@ -15,6 +16,7 @@ install -d "$stage/enchant/host"
 install -m644 -t "$stage/enchant/host" enchant/host/*.py
 install -m755 -t "$stage/enchant/host" enchant/host/{pick,timer}
 enchant/build-display "$stage/display"
+ec build -o "$stage/file-sample" enchant/file_sample.ec
 ec build -I enchant -o "$stage/display-main" enchant/display_main.ec
 
 font=$(fc-match -f '%{file}' 'JetBrainsMono Nerd Font')
@@ -25,6 +27,6 @@ test -r "$font"
 
 CLONCHER_CONFIG="$PWD/$stage/resources/cloncher/default.edn" \
   "$stage/bin/cloncher-ec" rows main >/dev/null
-tar -C "$stage" -czf "$stage/cloncher-ec.tar.gz" bin enchant resources layer display display-main
+tar -C "$stage" -czf "$stage/cloncher-ec.tar.gz" bin enchant resources layer display display.so display-main file-sample
 cp -a "$stage/." target/enchant/
 echo 'Ready: target/enchant/bin/cloncher-ec and target/enchant/cloncher-ec.tar.gz'

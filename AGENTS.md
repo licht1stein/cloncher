@@ -1,5 +1,9 @@
 # Agent notes
 
+## Enchant only
+
+Write all code in Enchant, including tests, scripts, build tools, and helpers. Do not add code in any other language, even inline or in existing files.
+
 ## Interactive development
 
 The README's [Develop in the open window](README.md#develop-in-the-open-window) section is the reference for `jolt dev`, `jolt eval`, and the `cloncher.dev` helpers. These notes cover what an agent shell needs on top of it.

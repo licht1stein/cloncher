@@ -1,0 +1,74 @@
+#!/usr/bin/python3
+"""Import local desktop artwork as 20px scanline spans, never into the package."""
+import json
+import os
+import sys
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf, Gio, GLib, Gtk
+
+SIZE = 20
+cache = Path(GLib.get_user_cache_dir()) / "cloncher-ec" / "icons"
+cache.mkdir(parents=True, exist_ok=True)
+theme = Gtk.IconTheme.new()
+schema = Gio.SettingsSchemaSource.get_default()
+if schema and schema.lookup("org.gnome.desktop.interface", True):
+    theme.set_theme_name(Gio.Settings.new("org.gnome.desktop.interface").get_string("icon-theme"))
+else:
+    theme.set_theme_name("Adwaita")
+
+
+def spans(image):
+    data = image.get_pixels()
+    channels = image.get_n_channels()
+    dx = (SIZE - image.get_width()) // 2
+    dy = (SIZE - image.get_height()) // 2
+    for y in range(image.get_height()):
+        row = y * image.get_rowstride()
+        run = None
+        for x in range(image.get_width()):
+            at = row + x * channels
+            pixel = data[at:at + channels]
+            if channels == 4 and not pixel[3]:
+                continue
+            color = "#" + pixel.hex()
+            if run and run[0] + run[2] == x + dx and run[3] == color:
+                run[2] += 1
+            else:
+                run = [x + dx, y + dy, 1, color]
+                yield run
+
+
+def import_icon(name):
+    if not name or len(name.encode()) > 240:
+        return False
+    path = name
+    if not os.path.isabs(name):
+        if not theme.has_icon(name):
+            return False
+        icon = theme.lookup_icon(name, None, SIZE, 2, Gtk.TextDirection.NONE, Gtk.IconLookupFlags(0))
+        path = icon.get_file().get_path()
+    if not path or not os.path.isfile(path):
+        return False
+    image = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, SIZE, SIZE, True)
+    target = cache / (name.replace("%", "%25").replace("/", "%2F") + ".json")
+    with NamedTemporaryFile(dir=cache, mode="w", delete=False) as out:
+        json.dump(list(spans(image)), out, separators=(",", ":"))
+    os.replace(out.name, target)
+    return True
+
+
+names = (set(sys.argv[1:]) if len(sys.argv) > 1 else
+         {app.get_string("Icon") for app in Gio.AppInfo.get_all()
+          if hasattr(app, "get_string") and app.should_show()})
+loaded = 0
+for name in names:
+    try:
+        loaded += import_icon(name)
+    except (GLib.Error, OSError):
+        continue
+print(f"Imported {loaded} desktop icons into {cache}")

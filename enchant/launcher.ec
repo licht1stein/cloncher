@@ -71,13 +71,35 @@
         (swap! snapshots assoc key {:rows rows :saved (ec.core.time/monotonic-time :millisecond)})
         rows))))
 
-(defn live-results []
-  (let [io (providers/snapshot (conj (providers/live-commands) (focus/status-command)))]
-    (mapv #(assoc % :live true) (concat (focus/live-with io) (providers/rows-with io :live)))))
+(defn status-commands []
+  (conj (providers/live-commands) (focus/status-command)))
+
+(defn- live-rows [io]
+  (mapv #(assoc % :live true) (concat (focus/live-with io) (providers/rows-with io :live))))
+
+(defn live-results [] (live-rows (providers/snapshot (status-commands))))
+
+(defn- install-status [replies]
+  (let [batch (status-commands)
+        results (when (and (vector? replies) (= (count replies) (count batch))
+                           (every? string? replies))
+                  (zipmap batch replies))
+        rows (if results
+               (live-rows (assoc providers/desktop :run
+                                 (fn [argv] (or (get results argv) ((:run providers/desktop) argv)))))
+               [])]
+    (swap! snapshots assoc :live {:saved (ec.core.time/monotonic-time :millisecond) :rows rows})
+    (count rows)))
 
 (defn root-options [config rows query]
   (let [nested (c/searchable (update config :menus dissoc :main))
-        focus-rows (when (get-in config [:menus :focus]) (focus/rows))]
+        ;; The live status batch already checked DND. When on, the live
+        ;; action is itself searchable; don't offer the same toggle twice.
+        focus-rows (when (searchable-provider? config :focus :focus/status)
+                     (let [path (or (get-in config [:menus :focus :prompt]) "Focus")
+                           timers (mapv #(assoc % :path path) (focus/rows))]
+                       (if (some #(= :dnd (:status %)) rows) timers
+                         (conj timers (assoc (providers/dnd-row false) :path path)))))]
     (vec (concat rows nested focus-rows
                  (when (seq query) (recent :desktop #(desktop-results config)))
                  (when (and (seq query) (get-in config [:menus :apps])) (app-rows))))))
@@ -135,7 +157,11 @@
               (effect! config row)
               (case (:refresh row)
                 :parent (session/step state {:event :back})
-                :current state
+                :current (if (= :wifi/scan (:call action))
+                           (let [view (session/current state)]
+                             (update-view state (assoc view :selected 0
+                                                       :query (if (= :main (:id view)) "wifi" ""))))
+                           state)
                 (session/step state {:event :complete :reply 0}))))))
 
 (defn choose [config state options choice effect!]
@@ -157,24 +183,45 @@
             saved (assoc (dissoc (session/current state) :error) :query query :selected index)]
         (activate config (update-view state saved) target effect!)))))
 
+(defn- finish-opening [config choice]
+  ;; A fast typist can beat the probes. Overlap desktop discovery
+  ;; with the outstanding batch rather than starting it again.
+  (when (and (= "query" (first choice))
+             (not (contains? #{"/" "@" "=" ">" "("} (first (seq (second choice))))))
+    (recent :desktop #(desktop-results config))
+    (install-status (window/exchange ["collect"]))))
+
 (defn run-menu [config start]
-  (loop [state (session/open (c/menu config start))]
+  (loop [state (session/open (c/menu config start))
+         opening (and @window/picker (= start :main) (get-in config [:menus :focus])
+                      (seq (get-in config [:menus :main :items]))
+                      (not-any? #(or (:provider %) (:list %)) (get-in config [:menus :main :items])))]
     (let [view (session/current state) nested? (guards/nested? (count (:stack state)))
-          [options visible error] (presentation config view)
+          ;; The first page contains real, immediately selectable config rows.
+          ;; Don't expand providers twice or defer validation of custom lists.
+          [options visible error] (if opening [(:items view) (count (:items view)) nil]
+                                    (presentation config view))
           lazy? (and visible (empty? (:query view))
-                     (some #(get-in config [:menus %]) [:apps :windows :connect :wifi]))
-          prompt (cond error (assoc view :error error)
+                     (some #(get-in config [:menus %]) [:apps :windows :connect :wifi :focus]))
+          prompt (cond opening (assoc view :mode :opening)
+                       error (assoc view :error error)
                        lazy? (assoc view :mode :initial)
                        :else view)
           choice (window/pick prompt options visible nested?)]
-      (if (nil? choice)
-        (if nested? (recur (session/step state {:event :back})) 1)
-        (let [result (try (choose config state options choice perform)
+      (cond
+        (nil? choice) (if nested? (recur (session/step state {:event :back}) false) 1)
+        (and opening (= "status" (first choice)))
+        ;; Prepending live rows must not redirect Enter to a new action.
+        (let [offset (install-status (second choice))]
+          (recur (update-view state (assoc view :selected (+ offset (nth choice 2)))) false))
+        :else
+        (let [result (try (when opening (finish-opening config choice))
+                          (choose config state options choice perform)
                           (catch _ e
                             (if window/connected?
                               (update-view state (assoc view :error (or (ex-message e) "Action failed")))
                               (throw e))))]
-          (if (= :complete (:status result)) (:reply result) (recur result)))))))
+          (if (= :complete (:status result)) (:reply result) (recur result false)))))))
 
 (defn main [args]
   (let [config (c/load-config (ec.sys/env "CLONCHER_CONFIG"))

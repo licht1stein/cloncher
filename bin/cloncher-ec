@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -eu
-root=$(cd "$(dirname "$0")/.." && pwd)
+script_dir=${0%/*}
+[[ $script_dir != "$0" ]] || script_dir=.
+if [[ $script_dir == /*/bin ]]; then root=${script_dir%/bin}
+else root=$(cd "$script_dir/.." && pwd); fi
 export CLONCHER_ROOT="$root"
 export CLONCHER_COMPAT=${CLONCHER_COMPAT:-$HOME/.local/bin/cloncher}
 custom_picker=${CLONCHER_PICK:-}
@@ -9,11 +12,14 @@ display=$root/display
 [[ -x $display ]] || display=$root/target/enchant/display
 native=0
 interpreted=0
+display_args=()
 if [[ -x $display && -n ${WAYLAND_DISPLAY:-} && -z $custom_picker && ${GDK_BACKEND:-} != x11 ]]; then
   native=1
 fi
 case ${1:-} in
+  --surface) native=surface; shift ;;
   --native) native=1; shift ;;
+  --benchmark) native=1; display_args=(--benchmark); shift ;;
   --interpreted) native=1; interpreted=1; shift ;;
   --gtk) native=0; shift ;;
 esac
@@ -28,7 +34,7 @@ case ${1:-} in
   keys|clipboard-capture|project-add)
     exec "$CLONCHER_COMPAT" "$@" ;;
   --help|-h)
-    echo 'Usage: cloncher-ec [--native | --interpreted | --gtk] [root | menu NAME | apps | files | windows | projects | wifi | note | rename-workspace | search QUERY | rows NAME | audit [NAME] | dmenu [-p PROMPT] | secret [-p PROMPT]]'
+    echo 'Usage: cloncher-ec [--surface | --native | --interpreted | --gtk] [root | menu NAME | apps | files | windows | projects | wifi | note | rename-workspace | search QUERY | rows NAME | audit [NAME] | dmenu [-p PROMPT] | secret [-p PROMPT]]'
     echo 'Wayland defaults to the native display after enchant/build. Use --gtk for the previous picker.'
     echo 'Uses installed Cloncher for clipboard, key display, mail codes, project-add.'; exit ;;
 esac
@@ -36,19 +42,26 @@ if [[ ${1:-} == projects && ${2:-} == add ]]; then exec "$CLONCHER_COMPAT" "$@";
 config_home=${XDG_CONFIG_HOME:-}
 [[ $config_home == /* ]] || config_home=$HOME/.config
 export CLONCHER_CONFIG=${CLONCHER_CONFIG:-$config_home/cloncher/config.edn}
-work=$(mktemp -d "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/cloncher-ec.XXXXXXXX")
-trap 'rm -rf -- "$work"' EXIT
-export CLONCHER_ROWS=$work/rows
-if [[ ! -e $CLONCHER_CONFIG ]]; then
+if [[ $native == 0 || ${1:-} == rows || ${1:-} == search || ${1:-} == audit ]]; then
+  work=$(mktemp -d "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/cloncher-ec.XXXXXXXX")
+  trap 'rm -rf -- "$work"' EXIT
+  export CLONCHER_ROWS=$work/rows
+fi
+if [[ ! -e $CLONCHER_CONFIG ]]; then (
   dir=$(dirname "$CLONCHER_CONFIG")
   mkdir -p -- "$dir"
   pending=$(mktemp "$dir/.config.XXXXXXXX")
-  trap 'rm -f -- "$pending"; rm -rf -- "$work"' EXIT
+  trap 'rm -f -- "$pending"' EXIT
   cp "$root/resources/cloncher/default.edn" "$pending"
   ln -- "$pending" "$CLONCHER_CONFIG" 2>/dev/null || [[ -f $CLONCHER_CONFIG ]]
-fi
+); fi
 if [[ ${1:-} == audit ]]; then
   ec run -I "$root/enchant" "$root/enchant/audit.ec" "$CLONCHER_CONFIG" "${2:-main}"
+elif [[ $native == surface && ${1:-} != rows && ${1:-} != search ]]; then
+  surface=$root/surface
+  [[ -x $surface ]] || surface=$root/target/enchant/surface
+  [[ -x $surface ]] || { echo 'Run enchant/build-surface first' >&2; exit 2; }
+  CLONCHER_WINDOW=1 exec "$surface" "$@"
 elif [[ $native == 1 && ${1:-} != rows && ${1:-} != search ]]; then
   if [[ ! -x $display ]]; then echo "Build the native display with enchant/build first" >&2; exit 2; fi
   worker=${display%/*}/display-main
@@ -62,9 +75,9 @@ elif [[ $native == 1 && ${1:-} != rows && ${1:-} != search ]]; then
     interpreted=1
   fi
   if [[ $interpreted == 1 ]]; then
-    CLONCHER_WINDOW=1 "$display" ec run -I "$root/enchant" "$root/enchant/display_main.ec" "$@"
+    CLONCHER_WINDOW=1 exec "$display" "${display_args[@]}" ec run -I "$root/enchant" "$root/enchant/display_main.ec" "$@"
   else
-    CLONCHER_WINDOW=1 "$display" "$worker" "$@"
+    CLONCHER_WINDOW=1 exec "$display" "${display_args[@]}" "$worker" "$@"
   fi
 elif [[ -z $custom_picker && ${1:-} != rows && ${1:-} != search ]]; then
   # One window and one interpreted Enchant process for this invocation.

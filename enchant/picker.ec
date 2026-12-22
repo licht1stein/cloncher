@@ -27,7 +27,8 @@
         live (if (and blank visible) (count (take-while #(get-in msg [14 % 1]) matches)) 0)
         codes (shortcuts/codes (mapv #(get-in msg [9 %]) matches) live)
         pos (when selected (first (filter #(= selected (nth matches %)) (range (count matches)))))]
-    (assoc state :matches matches :codes codes :pos (or pos 0) :index (or index (:index state))
+    (assoc state :matches matches :codes codes :pos (or pos 0) :live-count live
+           :index (or index (:index state))
            :history (if (and local (not cached))
                       (into [[query index]] (take 5 history)) history))))
 
@@ -64,7 +65,7 @@
         (if (= prefix (nth codes pos)) (accept next false) next))
       (assoc state :jump nil))))
 
-(defn step [state [key text ctrl alt]]
+(defn step [state [key text ctrl alt _ repeated]]
   (let [msg (:message state) menu (= "pick" (first msg))
         note (= "note" (first msg)) q (:query state) chars (vec (seq q))
         p (:cursor state) n (count chars) prefix (:jump state)
@@ -73,6 +74,12 @@
         motion (or (get {"Up" -1 "Down" 1 "Page_Up" -9 "Page_Down" 9} key)
                    (when ctrl (get {"j" 1 "n" 1 "k" -1 "p" -1} key)))]
     (cond
+      ;; Repeats edit and navigate; they must never activate shortcuts,
+      ;; toggle modes, or back out of a submenu after clearing its query.
+      (and repeated (or enter (= key "Escape")
+                        (and menu (or prefix alt (= key "Tab") (= key "semicolon")
+                                      (and ctrl (= key "r"))
+                                      (and (= key "BackSpace") (zero? n)))))) state
       (= key "Click") (if-let [i (scene/hit state text ctrl)] (assoc state :pos i :jump nil) state)
       (and prefix (or (= key "Escape") (and ctrl (= key "g")))) (assoc state :jump nil)
       (and prefix (= key "BackSpace"))
@@ -83,6 +90,9 @@
       (and shortcut (not ctrl) (= key "semicolon") (nil? prefix)) (assoc state :jump "")
       (and shortcut (not ctrl) (or alt prefix) (re-matches #"[a-zA-Z0-9]" text))
       (jump state (str prefix (s/lower-case text)))
+      (and ctrl (contains? #{"Page_Up" "Page_Down"} key) (scene/preview-path state))
+      (assoc state :line (max 0 (min (- (count (get-in state [:sample 2])) 16)
+                                      (+ (or (:line state) 0) (if (= key "Page_Up") -16 16)))))
       (and menu motion (seq (:matches state)))
       (assoc state :pos (clamp (+ (:pos state) motion) (count (:matches state))))
       (and menu (= key "Tab") (source state))

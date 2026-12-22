@@ -112,10 +112,12 @@
 
 (defn- commands [io mode text]
   (let [shell? (not= mode ">")
-        tokens (re-seq #"\S+" (s/lower-case text))
+        tokens (re-seq #"\S+" (ec.str/lower-case text))
         matches? (fn [cmd]
-                   (and (string? cmd) (not (s/blank? cmd)) (or shell? (not= cmd text))
-                        (every? #(s/includes? (s/lower-case cmd) %) tokens)))
+                   (and (string? cmd) (not (ec.str/blank? cmd)) (or shell? (not= cmd text))
+                        (or (empty? tokens)
+                            (let [lower (ec.str/lower-case cmd)]
+                              (every? #(ec.str/includes? lower %) tokens)))))
         previous (when-not shell? (map #(get % "cmd") (entries io "commands")))
         terminal (terminal? text)
         typed (when-not (or shell? (s/blank? text))

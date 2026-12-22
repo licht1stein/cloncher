@@ -78,7 +78,7 @@ def rank(index, query, details, fixed, limit=80, ranking=None):
         if not exact and not required <= chars:
             continue
         title = details[i][1].casefold() if details else text
-        score = 60 if title.startswith(query) else 0
+        score = 0
         for token in () if exact else tokens:
             # A literal SSID or window title can span token boundaries (e.g. _ or /).
             best = 10 * len(token) if token in text else -10000
@@ -109,6 +109,13 @@ def rank(index, query, details, fixed, limit=80, ranking=None):
                     not bool(network),
                     network != "connected",
                     order,
+                    2
+                    if not query
+                    else 0
+                    if title == query
+                    else 1
+                    if title.startswith(query)
+                    else 2,
                     -score - 4 * uses,
                     i,
                 )

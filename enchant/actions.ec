@@ -58,7 +58,9 @@
                         (command ["niri" "msg" "action" "spawn" "--" "kitty" "--class" "pkg"
                                   "--title" "Install" "-o" "shell=zsh"
                                   (str root "/bin/menu/pkg.clj") "install" "--aur" query]))))
-    :wifi/scan (command ["nmcli" "device" "wifi" "rescan"])
+    ;; `wifi rescan` only queues a request. Wait for the list before the
+    ;; provider reads NetworkManager's cache again.
+    :wifi/scan (command ["timeout" "12" "nmcli" "--wait" "8" "device" "wifi" "list" "--rescan" "yes"])
     :bluetooth/scan (command ["bluetoothctl" "--timeout" "8" "scan" "on"])
     :timers/remind (focus/execute {:focus :remind})
     :timers/sleep (focus/execute {:focus :sleep})

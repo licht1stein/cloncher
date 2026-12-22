@@ -1,4 +1,4 @@
-(ns catalog (:require [clojure.string :as s]))
+(ns catalog (:require [clojure.string :as s] [matching :as matching]))
 
 (defn check [ok message]
   (when-not ok (throw (ex-info message {}))))
@@ -50,10 +50,13 @@
                (:menus config))))
 
 (defn search [rows query]
-  (let [tokens (remove s/blank? (s/split (s/lower-case query) #"\s+"))]
-    (filterv (fn [r]
-               (let [text (s/lower-case (s/join " " [(:label r) (:subtitle r) (:source r) (:search r)]))]
-                 (every? (fn [token] (s/includes? text token)) tokens))) rows)))
+  ;; The CLI searches only static actions, with no picker page limit.
+  (if (s/blank? query) rows
+    (let [index (mapv #(matching/prepare (ec.str/join " " [(:label %) (:subtitle %) (:source %)
+                                                           (:search %) (:hint %)])) rows)
+          details (mapv #(vector nil (:label %)) rows)
+          fixed (mapv :shortcut rows)]
+      (mapv #(nth rows %) (matching/rank index query details fixed nil [])))))
 
 (defn display [r]
   (let [detail (or (:subtitle r) (:source r) (:hint r))]

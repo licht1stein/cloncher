@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# Only send input inside the isolated nested compositor.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+test -x target/enchant/surface || enchant/build-surface
+d=$(mktemp -d)
+trap 'rm -rf "$d"' EXIT
+export XDG_RUNTIME_DIR="$d" XDG_CONFIG_HOME="$d" CLONCHER_CONFIG="$d/test.edn"
+cat >"$CLONCHER_CONFIG" <<'EDN'
+{:menus {:main {:items [{:label "More" :action {:menu :more}}]}
+         :more {:items [{:label "Alpha" :action {:exec ["false"]}}
+                        {:label "Beta" :action {:exec ["true"]}}]}}}
+EDN
+cat >"$d/live.edn" <<'EDN'
+{:menus {:main {:items [{:label "More" :action {:menu :more}}]}
+         :focus {:items []} :more {:items []}}}
+EDN
+cat >"$d/systemctl" <<'SH'
+#!/bin/sh
+case "$*" in *backup.service) sleep .8; echo active ;; *) exit 1 ;; esac
+SH
+chmod +x "$d/systemctl"
+cat >"$d/search.edn" <<'EDN'
+{:menus {:main {:items [{:label "Apps" :action {:menu :apps}}]}
+         :apps {:items []} :focus {:items []}}}
+EDN
+mkdir -p "$d/data/applications" "$d/cache/cloncher-ec/icons"
+for name in Alpha Zephyr; do
+  cat >"$d/data/applications/$name.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=$name
+Icon=$name
+Exec=/bin/true
+EOF
+done
+printf '[[0,0,20,"#ff00ff"]]' >"$d/cache/cloncher-ec/icons/Zephyr.json"
+cat >"$d/gio" <<'SH'
+#!/bin/sh
+printf '%s\n' "$@" >"$XDG_RUNTIME_DIR/launched"
+SH
+chmod +x "$d/gio"
+for scale in 1.5 2; do
+  echo "output \"winit\" { scale $scale; }" >"$d/niri.kdl"
+  timeout 30 xvfb-run -a -s '-r -screen 0 1920x1200x24' bash -seu <<'SH'
+unset WAYLAND_DISPLAY NIRI_SOCKET
+d=$XDG_RUNTIME_DIR
+niri -c "$d/niri.kdl" >"$d/log" 2>&1 & compositor=$!
+trap 'kill "$compositor" 2>/dev/null || true; wait "$compositor" || true' EXIT
+export WAYLAND_DISPLAY=wayland-1
+win=$(xdotool search --sync --name '^niri$' | head -1)
+xdotool windowfocus "$win"
+xdotool key Escape
+sleep .25
+bin/cloncher-ec --surface & app=$!
+sleep .7
+xdotool key Return
+sleep .5
+# Force reuse of both SHM slots before activation.
+xdotool key Down Up b
+sleep .8
+xdotool key Return
+wait "$app"
+bin/cloncher-ec --surface more & app=$!
+sleep .6
+xdotool key a a a
+sleep .8
+xdotool keydown BackSpace
+sleep 1.3
+xdotool keyup BackSpace
+sleep .3
+xdotool key Down
+sleep .4
+xdotool key Return
+wait "$app"
+PATH="$d:$PATH" CLONCHER_CONFIG="$d/live.edn" CLONCHER_DOTFILES="$d" \
+  bin/cloncher-ec --surface & app=$!
+sleep .55
+import -window "$win" "$d/before.png"
+sleep 1.35
+import -window "$win" "$d/after.png"
+# The live strip grows upward. The lower half must not move.
+for part in North South; do
+  for shot in before after; do
+    magick "$d/$shot.png" -gravity "$part" -crop 100%x50%+0+0 +repage "rgb:$d/$shot.rgb"
+  done
+  if [[ $part == North ]]; then ! cmp -s "$d/before.rgb" "$d/after.rgb" || exit 1
+  else cmp "$d/before.rgb" "$d/after.rgb"; fi
+done
+xdotool key Escape
+rc=0
+wait "$app" || rc=$?
+[[ $rc == 1 ]]
+for menu in root apps; do
+  rm -f "$d/launched" "$d/cache/cloncher-ec/usage.json"
+  PATH="$d:$PATH" CLONCHER_CONFIG="$d/search.edn" CLONCHER_DOTFILES="$d" \
+    XDG_CACHE_HOME="$d/cache" XDG_DATA_HOME="$d/data" XDG_DATA_DIRS="$d/empty" \
+    bin/cloncher-ec --surface "$menu" & app=$!
+  sleep .5
+  xdotool type --delay 12 zephx
+  xdotool key BackSpace y r
+  sleep 1.5
+  import -window "$win" "$d/filtered.png"
+  # The selected row must retain its icon above the selection background.
+  magick "$d/filtered.png" -format %c histogram:info:- | grep -i '#ff00ff' >/dev/null
+  xdotool key Return
+  wait "$app"
+  [[ $(cat "$d/launched") == "$(printf 'launch\n%s/data/applications/Zephyr.desktop' "$d")" ]]
+done
+bin/cloncher-ec --surface more & app=$!
+sleep .7
+xdotool mousemove --window "$win" 10 10 click 1
+rc=0
+wait "$app" || rc=$?
+[[ $rc == 1 ]]
+SH
+  echo "Surface $scale×: root and Apps search, icons, activation, submenu, held Backspace, live strip and outside click passed"
+done

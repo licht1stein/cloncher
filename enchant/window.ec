@@ -17,11 +17,15 @@
                               (string? (first parent)) (integer? (second parent))
                               (>= (second parent) 0)))))))))
 
-(defn exchange [message]
+(def transport (atom nil))
+(defn pipe [message]
   (println (ec.data.json/encode message))
   (let [line (ec.io/read-stdin-line)]
     (c/check line "Window disconnected")
     (ec.data.json/decode line)))
+
+(defn exchange [message]
+  ((or @transport pipe) message))
 
 (defn request [message]
   (if-let [handle @picker] (handle message) (exchange message)))
@@ -47,25 +51,46 @@
         ["prefix" response false]
         [(parse-long response) "" false]))))
 
-(defn detail [r]
-  [(str (:icon r)) (str (:label r)) (str (or (:subtitle r) (:path r) (:source r)))
-   (str (:hint r)) (str (:alt-hint r)) (or (:section r) 0) (boolean (:app? r))])
+;; Project whole columns with the collection primitives. This avoids
+;; evaluating seven separate field expressions inside every row callback.
+(defn- details [rows]
+  (mapv vector
+        (mapv str (mapv :icon rows))
+        (mapv str (mapv :label rows))
+        (mapv #(str (or (:subtitle %) (:path %) (:source %))) rows)
+        (mapv str (mapv :hint rows))
+        (mapv str (mapv :alt-hint rows))
+        (mapv #(or (:section %) 0) rows)
+        (mapv boolean (mapv :app? rows))))
+
+(defn- ranking [rows]
+  (mapv vector
+        (mapv boolean (mapv :window rows))
+        (mapv boolean (mapv :live rows))
+        (mapv #(or (:order %) 0) rows)
+        (mapv #(or (:uses %) 0) rows)
+        (mapv :network rows)))
 
 (defn message [view rows visible nested?]
   ["pick" (:prompt view) visible (mapv c/display rows)
                 (mapv (fn [r] (str (:search r) " " (:hint r) " " (:path r))) rows)
                 (or (:query view) "") (or (:selected view) 0) nested?
-                (mapv detail rows)
-                (mapv (fn [r] (str (:shortcut r))) rows)
+                (details rows)
+                (mapv str (mapv :shortcut rows))
                 (mapv :preview rows)
                 (name (or (:mode view) (:id view) :menu))
                 (mapv (fn [r] (or (:edit r) (get-in r [:action :edit])
                                   (when-let [cmd (get-in r [:action :command])] (str ">" cmd)))) rows)
                 (or (:error view) "")
-                (mapv (fn [r] [(boolean (:window r)) (boolean (:live r))
-                               (or (:order r) 0) (or (:uses r) 0) (:network r)]) rows)])
+                (ranking rows)])
 
 (defn pick [view rows visible nested?]
   (if connected?
-    (request (message view rows visible nested?))
+    (let [msg (message view rows visible nested?)
+          choice (request msg)
+          [index query alt] choice]
+      (when (and @picker (integer? index) (not alt))
+        (when-let [label (:progress (get rows index))]
+          (request ["progress" (assoc msg 5 query 6 index) label])))
+      choice)
     (standalone (:prompt view) (mapv c/display rows) visible)))

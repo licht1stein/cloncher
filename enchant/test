@@ -140,4 +140,77 @@ for query, label in [("fixture/project","fixture/project"), ("editor","fixture/p
     if query == "wifi":
         assert [results[14][i][4] for i in matches[:3]] == ["connected", "available", None]
 PY
+cat >"$CLONCHER_CONFIG" <<'EDN'
+{:menus {:main {:items []}
+         :wifi {:items [{:provider :wifi/networks}
+                        {:label "Scan Wi-Fi networks" :progress "Scanning Wi-Fi networks…"
+                         :refresh :current :action {:call :wifi/scan}}]}}}
+EDN
+cat >"$work/nmcli" <<'SH'
+#!/bin/sh
+case "$*" in
+  'radio wifi') echo enabled ;;
+  *'list --rescan yes') touch "$TEST_DIR/scanned" ;;
+  *'list --rescan no')
+    printf '%s\n' '*:Office:AA\:BB\:CC\:DD\:EE\:01:50:WPA2:wlan0'
+    if test -f "$TEST_DIR/scanned"; then
+      for i in $(seq 10 21); do
+        printf ':New%s:AA\\:BB\\:CC\\:DD\\:EE\\:%s:%s:WPA2:wlan0\n' "$i" "$i" "$i"
+      done
+    fi ;;
+esac
+SH
+chmod +x "$work/nmcli"
+printf '%s\n' '["s","scan",false,false]' '["Return","",false,false]' true \
+  '["Page_Down","",false,false]' '["Escape","",false,false]' |
+  PATH="$work:$PATH" CLONCHER_WINDOW=1 ec run -I enchant enchant/display_main.ec wifi >"$work/scan" || [[ $? == 1 ]]
+python3 - "$work/scan" <<'PY'
+import json, sys
+with open(sys.argv[1]) as stream:
+    before, filtered, busy, refreshed, bottom = map(json.loads, stream)
+def labels(frame):
+    return [c[-1] for c in frame[3] if c[0] == "text"]
+assert "1 network" in labels(before) and "Office" not in labels(filtered)
+assert busy[0] == "progress" and "Scanning Wi-Fi networks…" in labels(busy)
+assert sum(c[0] == "spinner" for c in busy[3]) == 1
+assert "13 networks" in labels(refreshed) and "Office" in labels(refreshed)
+assert all(f"New{i}" in labels(refreshed) + labels(bottom) for i in range(10,22))
+assert not any(c[0] == "spinner" for c in refreshed[3])
+PY
+cat >"$CLONCHER_CONFIG" <<'EDN'
+{:menus {:main {:items [{:label "First" :action {:menu :first}}
+                        {:label "Second" :action {:menu :second}}]}
+         :first {:prompt "Wrong selection" :items []}
+         :second {:prompt "Correct selection" :items []}
+         :focus {:items []}}}
+EDN
+# Insert a live row above a selection made during startup. Enter must
+# still select the same action, even though its source index changed.
+printf '%s\n' '["Down","",false,false]' '["Status",["","active","","","","{}"]]' \
+  '["Return","",false,false]' '["Escape","",false,false]' '["Escape","",false,false]' |
+  PATH="$work:$PATH" CLONCHER_WINDOW=1 ec run -I enchant enchant/display_main.ec >"$work/live" || [[ $? == 1 ]]
+python3 - "$work/live" <<'PY'
+import json, sys
+with open(sys.argv[1]) as stream:
+    opening, moved, updated, child, restored = map(json.loads, stream)
+assert opening[5] and moved[5] and updated[4] == 36
+assert updated[2] - updated[4] == moved[2]
+def anchored(frame):
+    return [(x, y-frame[4], label) for op,x,y,w,h,color,label in frame[3]
+            if op == "text" and label in ("Search…", "First", "Second")]
+assert anchored(moved) == anchored(updated) and len(anchored(updated)) == 3
+assert "Stop backup" not in str(opening[3]) and "Stop backup" in str(updated[3])
+assert "Correct selection" in str(child[3])
+assert restored == updated
+PY
+printf '%s\n' '["w","w",false,false]' true '["","active","","","","{}"]' '"ifi"' \
+  '["Escape","",false,false]' |
+  PATH="$work:$PATH" CLONCHER_WINDOW=1 ec run -I enchant enchant/display_main.ec >"$work/early" || [[ $? == 1 ]]
+python3 - "$work/early" <<'PY'
+import json, sys
+with open(sys.argv[1]) as stream:
+    opening, echo, collect, drain, results = map(json.loads, stream)
+assert echo[0] == "pending" and collect == ["collect"] and drain == ["typeahead"]
+assert "wifi" in [c[-1] for c in results[3] if c[0] == "text"]
+PY
 echo 'Launcher integration passed'

@@ -48,7 +48,8 @@
   (assert (= (count cases) (count answers)))
   (doseq [[n pos] answers]
     (let [matches (vec (reverse (range n)))
-          commands (checked (assoc picker :mode "apps" :pos pos :matches matches
+          commands (checked (assoc picker :mode "apps" :message (assoc (:message picker) 2 nil)
+                                   :pos pos :matches matches
                                    :codes (mapv #(str "key" %) (range n))))
           rows (filter #(s/starts-with? % "item ") (texts commands))]
       (assert (= (min n 9) (count rows)))

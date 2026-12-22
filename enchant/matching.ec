@@ -69,13 +69,11 @@
      "ﬖ" "վն" "ﬗ" "մխ"}))
 
 (defn- fold [text]
+  ;; Only non-ASCII characters can require a second mapping. Never
+  ;; materialize a sequence or set of the entire desktop catalog.
   (let [lower (s/lower-case text)]
-    ;; Most labels are ASCII apart from a repeated display separator.
-    ;; Default Unicode fold mappings are already folded, so replacements
-    ;; cannot introduce another key in the table.
-    (if (= (count (seq lower)) (count lower)) lower
-      (reduce (fn [s c] (if-let [v (get folds c)] (s/replace s c v) s))
-              lower (set (re-seq #"[^\x00-\x7f]" lower))))))
+    (reduce (fn [s c] (if-let [v (get folds c)] (s/replace s c v) s))
+            lower (distinct (re-seq #"[^\x00-\x7f]" lower)))))
 
 (defn- split-at-breaks [chars breaks]
   (loop [i 0 start 0 words []]
@@ -138,14 +136,17 @@
       (when-let [v (token-score (nth tokens n) text words initials)]
         (recur (inc n) (+ score v))))))
 
-(defn- priority [i exact wifi detail metadata score]
+(defn- priority [i exact wifi detail metadata score title query]
   (let [[window live order uses network] (or metadata [false false 0 0 nil])
         net (and network (not= "" network))]
     [(if exact 0 1) (if (and wifi net) 0 1)
      (if window 0 1) (if live 0 1)
      (if (get detail 6) 1 0) (get detail 5 0)
      (if net 0 1) (if (= "connected" network) 0 1)
-     order (- 0 score (* 4 uses)) i]))
+     ;; Within a group, usage breaks ties but must not bury an exact name
+     ;; or a title prefix under incidental matches from descriptions.
+     order (cond (empty? query) 2 (= title query) 0 (s/starts-with? title query) 1 :else 2)
+     (- 0 score (* 4 uses)) i]))
 
 (defn rank [index query details fixed limit ranking]
   (let [trim #(drop-while (fn [c] (contains? spaces c)) %)
@@ -163,8 +164,7 @@
                      (when-let [score (if exact 0 (score-tokens tokens text words initials))]
                        (let [detail (get details i)
                              title (if (and detail (seq query)) (fold (nth detail 1)) text)]
-                         (priority i exact wifi detail (get ranking i)
-                                   (+ score (if (s/starts-with? title query) 60 0))))))))
+                         (priority i exact wifi detail (get ranking i) score title query))))))
                (range (count index)))
         ordered (sort rows)]
     (mapv last (cond (nil? limit) ordered
@@ -230,13 +230,26 @@
                       (pair (s/join "" (mapv #(first (seq %)) words)) 15))]
       (conj hits hit) hits)))
 
+(defn- word-prefix [line token prefix]
+  ;; A word prefix beats every non-prefix by 65 before penalties,
+  ;; and even the last word loses at most 10 (initials lose 15).
+  (when-let [at (s/index-of line (str " " token))]
+    (- prefix (min 10 (count (filterv seq (s/split (subs line 0 at) " ")))))))
+
 (defn- extend-row [query [token chars prefix] offset [i text cursors code total _ line]]
   ;; Fixed shortcuts need not occur in the label. Keep partial shortcuts
   ;; out of the results but alive for the next key. A literal can span words.
-  (let [size (count chars)
+  (if (and total (s/starts-with? line token))
+    ;; A first-word prefix gets the maximum possible score. No token
+    ;; contains whitespace, so this normalized prefix is also literal.
+    [i text nil code total (+ total prefix 20) line]
+    (let [size (count chars)
         literal (s/includes? text token)
         single (= 1 size)
-        hits (when (and (not single) total (or literal
+        direct (when (and literal (not single)) (word-prefix line token prefix))
+        ;; Leave cursors nil while the prefix wins. If the next edit breaks
+        ;; it, restart from the whole line, not just the previously best word.
+        hits (when (and (not single) (not direct) total (or literal
                                   (and (s/includes? text (last chars))
                                        (or (pos? offset) (s/includes? text (first chars))))))
                (loop [n (if cursors offset 0) hits cursors]
@@ -247,21 +260,28 @@
                    :else (let [ch (nth chars n) edge? (contains? boundaries (nth chars (dec n)))]
                            (recur (inc n) (vec (keep #(advance % ch edge?) hits)))))))]
     (if (and total (or literal (seq hits)))
-      (let [best (if single (first-score line token)
+      (let [best (cond single (first-score line token)
+                       direct direct
+                       :else
                    (reduce (fn [value [_ score starts? penalty]]
                              (max value (- (if starts? prefix score) penalty)))
                            (if literal (* 10 size) -10000) hits))]
         [i text hits code total (+ total best (if literal 20 0)) line])
       (when (and (seq code) (s/starts-with? code query))
-        [i text [] code nil nil]))))
+        [i text [] code nil nil])))))
 
-(defn- ranked-hit [msg query wifi [i _ _ code _ score]]
+(defn- ranked-hit [details ranking titles query wifi [i _ _ code _ score]]
   (let [exact (= code query)]
     (when (or exact score)
-      (let [detail (get-in msg [8 i])]
-        (priority i exact wifi detail (get-in msg [14 i])
-                  (+ (if exact 0 score)
-                     (if (s/starts-with? (fold (second detail)) query) 60 0)))))))
+      (priority i exact wifi (nth details i) (get ranking i)
+                (if exact 0 score) (nth titles i) query))))
+
+(defn- titles [msg]
+  ;; Fold once per page, not per surviving hit on every keystroke.
+  (let [names (mapv second (nth msg 8))]
+    (if (some #(s/includes? % "\n") names)
+      (mapv fold names)
+      (s/split (fold (s/join "\n" names)) "\n"))))
 
 (def separators (into (disj spaces " " "\n") (seq "_:/›()[],")))
 
@@ -271,9 +291,7 @@
   ;; Keep punctuation in text for literal matches like SSIDs and paths.
   (let [labels (nth msg 3) fixed (nth msg 9)
         raw (s/join "\n" (mapv #(s/replace (str %1 " " %2) "\n" " ") labels (nth msg 4)))
-        lower (s/lower-case raw)
-        folded (reduce (fn [text ch] (if-let [v (get folds ch)] (s/replace text ch v) text))
-                       lower (set (seq lower)))
+        folded (fold raw)
         lines (reduce (fn [text ch] (s/replace text ch " ")) folded separators)
         texts (s/split folded "\n") words (s/split lines "\n")]
     (mapv (fn [i] [i (nth texts i) nil (nth fixed i) 0 0 (nth words i)]) (range (count labels)))))
@@ -284,7 +302,9 @@
         q (s/join "" chars)
         terms (split-at-breaks chars spaces)
         more (and (seq (:query previous)) (s/starts-with? q (:query previous)))
-        start (if more (:rows previous) (candidates msg))
+        base (or (:base previous) (candidates msg))
+        names (or (:titles previous) (titles msg))
+        start (if more (:rows previous) base)
         rows (loop [n (if more (dec (:count previous)) 0)
                     offset (if more (:size previous) 0) rows start]
                (if (or (>= n (count terms)) (empty? rows)) rows
@@ -296,6 +316,8 @@
                      ;; starts at the beginning of each surviving label.
                      (recur (inc n) 0 (mapv (fn [[i t _ code _ score line]] [i t nil code score nil line]) hits))))))
         wifi (some #(= "wifi" (s/replace % "-" "")) terms)
-        ordered (sort (keep #(ranked-hit msg q wifi %) rows))]
+        details (nth msg 8)
+        ranking (get msg 14)
+        ordered (sort (keep #(ranked-hit details ranking names q wifi %) rows))]
     {:query q :count (count terms) :size (count (seq (last terms)))
-     :rows rows :matches (mapv last (take 80 ordered))}))
+     :base base :titles names :rows rows :matches (mapv last (take 80 ordered))}))

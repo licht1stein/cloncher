@@ -24,14 +24,17 @@
 (def inhibit-command ["systemd-inhibit" "--list" "--no-pager" "--no-legend"])
 (defn- recording-command [script] [script "status" "--edn"])
 
+(def batch-runner (atom nil))
+
 (defn snapshot [commands]
   (let [batch (vec (distinct commands)) root (ec.sys/env "CLONCHER_ROOT")]
     (if (or (< (count batch) 2) (not root))
       desktop
       (try
-        (let [[out code] (ec.sys/cmd "/usr/bin/python3"
-                                    ["-S" (str root "/enchant/host/probes.py") (ec.data.json/encode batch)])
-              replies (when (zero? code) (ec.data.json/decode out))]
+        (let [replies (if-let [run @batch-runner] (run batch)
+                        (let [[out code] (ec.sys/cmd "/usr/bin/python3"
+                                          ["-S" (str root "/enchant/host/probes.py") (ec.data.json/encode batch)])]
+                          (when (zero? code) (ec.data.json/decode out))))]
           (if (= (count replies) (count batch))
             (let [results (zipmap batch replies)]
               (assoc desktop :run (fn [argv] (or (get results argv) (command argv)))))
@@ -399,6 +402,11 @@
 (defn- enabled? [s]
   (contains? #{"on" "true" "enabled"} (ec.str/lower-case (ec.str/trim s))))
 
+(defn dnd-row [on]
+  (assoc (row (str "Do not disturb: " (if on "On" "Off"))
+              ["noctalia" "msg" "notification-dnd-toggle"])
+         :icon (if on "󰂛" "󰂚") :search "dnd" :status :dnd))
+
 (defn- caffeine? [run]
   (some (fn [s] (and (ec.str/includes? s "noctalia") (re-find #"\bidle\b.*\bCaffeine\b" s)))
         (lines (run inhibit-command))))
@@ -453,8 +461,7 @@
                  (assoc (row "Stop backup" [(str bin "menu/sync_status.clj") "backup-stop"])
                         :icon "󰁯" :subtitle "backup running"))
                (when (enabled? (run dnd-command))
-                 (assoc (row "Turn off Do not disturb" ["noctalia" "msg" "notification-dnd-toggle"])
-                        :icon "󰂛" :subtitle "notifications hidden"))
+                 (assoc (dnd-row true) :label "Turn off Do not disturb" :subtitle "notifications hidden"))
                (when (caffeine? run)
                  (assoc (row "Turn off Caffeine" ["noctalia" "msg" "caffeine-disable"])
                         :icon "󰅶" :subtitle "keeping awake"))
@@ -498,8 +505,7 @@
       :look [(row "Switch to light" [ambient "set" "light"])
              (row "Switch to dark" [ambient "set" "dark"])
              (row "Theme settings" ["noctalia" "msg" "settings-open" "appearance"])]
-      :focus [(radio "Do not disturb" "󰂛" (enabled? (run ["noctalia" "msg" "notification-dnd-status"]))
-                     "notification-dnd-toggle")
+      :focus [(dnd-row (enabled? (run dnd-command)))
               (radio "Caffeine" "󰅶" (caffeine? run) "caffeine-toggle")]
       :record (recording run (str bin "menu/wf_recorder.clj"))
       :claude (accounts run (str bin "menu/claude_account.clj"))

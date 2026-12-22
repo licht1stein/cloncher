@@ -3,6 +3,8 @@
 (assert (= "Apps" (:label (first (:items (c/menu config :main))))))
 (def all (c/searchable config))
 (assert (= ["Screenshot region"] (mapv :label (c/search all "REGION screen"))))
+(assert (= ["Blue Sky"] (mapv :label (c/search [{:label "Blue Sky"} {:label "Sky Blue"}] "bs"))))
+(assert (= 100 (count (c/search (vec (repeat 100 {:label "Straße"})) "STRASSE"))))
 (assert (= "a b" (c/display {:label "a\nb"})))
 (doseq [bad ["{}" "{:menus {:main {:items []}}} {}"
              "{:menus {:main {:items [{:label \"bad\" :action {:menu :missing}}]}}}"

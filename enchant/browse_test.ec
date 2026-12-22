@@ -42,6 +42,24 @@
             "fd" (str snapshot "9\tDownloads/it's \"me\"\n.MP4\u0000")
             "just" "{\"recipes\":{\"_priv\":{},\"ignored\":{\"attributes\":[\"private\"]},\"build\":{\"doc\":\"Build\", \"parameters\":[{\"name\":\"arg\"}]}}}"))})
 (defn rows [config id query] (b/rows-with io cache config id query))
+(let [roots ["~/abc/other" "~/Zabc" "~/abc-tools" "~/abc" "~/a-b-c"]
+      projects (assoc io :dir? (constantly true)
+                         :read {"/fixture/.emacs.d/projects" (pr-str (mapv vector roots))})
+      hits (b/rows-with projects (atom []) {} :projects "ABC")]
+  (assert (= ["abc" "abc-tools" "Zabc" "a-b-c" "other"] (mapv :label hits)))
+  (assert (= "/fixture/abc" (get-in hits [0 :action :project]))))
+
+;; A narrower query must find an older entry outside the first page.
+(let [source (str "0\told/test-special\u0000"
+                  (apply str (map #(str % "\ttest-" % "\u0000") (range 1 101))))
+      files (assoc io :enumerate (fn [_] source))
+      store (atom [])
+      find-paths (fn [q] (mapv :preview (b/rows-with files store {} :files q)))
+      page (find-paths "test")]
+  (assert (= 80 (count page)))
+  (assert (= ["/fixture/old/test-special"] (find-paths "test-special")))
+  (assert (= page (find-paths " TEST ")))
+  (assert (= 2 (count @(get-in @store [0 :value :queries])))))
 (def selected (first (rows {} :projects "myapp")))
 (assert (= "My App" (:label selected)))
 (assert (= [] (rows {} :projects "xyz")))

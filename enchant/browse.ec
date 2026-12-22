@@ -48,18 +48,22 @@
 (defn parse-snapshot [out]
   (vec (sort (keep entry (re-seq #"(?:^|\x00)([0-9]+)\t(?:\./)?((?:[^\x00]*/)?([^/\x00]+))" out)))))
 
-(defn- span [text chars]
-  ;; Greedy subsequence, measuring the span from the first to the last hit.
-  (loop [offset 0 start nil i 0]
-    (if (= i (count chars))
-      (- offset start)
-      (let [ch (nth chars i)]
-        (when-let [n (s/index-of (subs text offset) ch)]
-          (let [pos (+ offset n)]
-            (recur (+ pos (count ch)) (or start pos) (inc i))))))))
-
 (defn- terms [query]
-  (mapv (fn [t] [t (re-seq #"." t)]) (re-seq #"\S+" (s/lower-case query))))
+  (mapv (fn [t] [t (vec (seq t))]) (re-seq #"\S+" (s/lower-case query))))
+
+(defn- width [text [token chars]]
+  ;; Preserve the first greedy match, even when a later literal is shorter.
+  ;; A suffix too short to hold the remaining characters cannot match.
+  (let [n (count chars)]
+    (if (= n 1) (when (s/includes? text token) 1)
+      (when-let [start (s/index-of text (first chars))]
+        (loop [offset (+ start (count (first chars))) i 1]
+          (cond
+            (= i n) (- offset start)
+            (> (- n i) (- (count text) offset)) nil
+            :else (let [ch (nth chars i)]
+                    (when-let [at (s/index-of (subs text offset) ch)]
+                      (recur (+ offset at (count ch)) (inc i))))))))))
 
 (defn- score [terms dots normal? [mtime path text filename hidden?]]
   (when (or (and normal? (not hidden?))
@@ -68,14 +72,12 @@
                  (some (fn [part] (some #(s/starts-with? part %) dots)) (s/split text "/"))))
     (loop [i 0 total 0 relevance 0]
       (if (< i (count terms))
-        (let [[token chars] (nth terms i)]
-          (when-let [width (if (= 1 (count chars))
-                             (when (s/includes? text token) 1)
-                             (span text chars))]
-            (recur (inc i) (+ total width)
+        (let [[token chars :as part] (nth terms i)]
+          (when-let [distance (width text part)]
+            (recur (inc i) (+ total distance)
                    (min relevance (cond (= filename token) -3
                                         (s/includes? filename token) -2
-                                        (and (> (count chars) 1) (span filename chars)) -1
+                                        (and (> (count chars) 1) (width filename part)) -1
                                         :else 0)))))
         [relevance mtime total (count text) path]))))
 
@@ -104,10 +106,10 @@
       (= tier -1) (filter (fn [e] (or (guards/newer-or-tied? (first e) cutoff)
                                       (some #(s/includes? (nth e 3) (first %)) tokens))) index)
       :else (filter (fn [e] (or (guards/newer-or-tied? (first e) cutoff)
-                                (some (fn [[token chars]]
+                                (some (fn [[token chars :as part]]
                                         (let [name (nth e 3)]
                                           (or (s/includes? name token)
-                                              (and (s/includes? name (last chars)) (span name chars)))))
+                                              (and (s/includes? name (last chars)) (width name part)))))
                                       tokens))) index))))
 
 (defn- best [index tokens dots normal?]
@@ -135,7 +137,18 @@
                    (mapcat #(vector "--exclude" %) excluded))
         argv (into args ["--exec-batch" "stat" "--printf=%Y\\t%n\\0" "--" "{}"])]
     (let [index (parse-snapshot ((or (:enumerate io) (:run io)) argv))]
-      {:entries index :recent (recent index personal?)})))
+      {:entries index :recent (recent index personal?) :queries (atom [])})))
+
+(defn- file-results [index query personal?]
+  ;; Retain paths, not actions, within this one immutable filesystem snapshot.
+  ;; A narrowed query must still consider rows beyond the previous top 80.
+  (if (s/blank? query) (:recent index)
+    (let [history (:queries index)
+          key (s/lower-case (s/trim query))]
+      (or (some #(when (= key (first %)) (second %)) @history)
+          (let [hits (rank (:entries index) key personal?)]
+            (reset! history (into [[key hits]] (take 7 @history)))
+            hits)))))
 
 (defn- task-menu [path title key runner tasks]
   (when (seq tasks)
@@ -197,6 +210,24 @@
      :action {:prompt (:label row) :project path}
      :alt-action (:action row) :alt-hint "Dired"}))
 
+(defn- project-entry [row]
+  (let [item (project-row row)]
+    [item (s/lower-case (last (s/split (:subtitle item) "/"))) (s/lower-case (:subtitle item))]))
+
+(defn- project-rank [projects query]
+  (let [tokens (terms query) q (s/lower-case (s/trim query))]
+    (if (empty? tokens) (mapv first projects)
+      (let [score (fn [i]
+                    (let [[_ label path] (nth projects i)]
+                      (when (every? #(width path %) tokens)
+                        [(cond (= label q) 0
+                               (s/starts-with? label q) 1
+                               (s/includes? label q) 2
+                               (every? #(width label %) tokens) 3
+                               :else 4) i])))]
+        (mapv #(first (nth projects (second %)))
+              (sort (keep score (range (count projects)))))))))
+
 (defn- cached [cache key lifetime load]
   (let [now (ec.core.time/monotonic-time :millisecond)
         slot (some #(when (= key (:key %)) %) @cache)]
@@ -210,12 +241,8 @@
 (defn rows-with [io cache config id query]
   (case id
     :projects
-    (let [projects (cached cache :projects 30000
-                           #(mapv project-row (providers/rows-with io :projects)))
-          tokens (terms query)]
-      (filterv (fn [row]
-                 (let [text (s/lower-case (:subtitle row))]
-                   (every? #(span text (second %)) tokens))) projects))
+    (project-rank (cached cache :projects 30000
+                          #(mapv project-entry (providers/rows-with io :projects))) query)
     :files
     (let [personal? (nil? (:root config))
           root (or (:root config) ((:env io) "HOME"))
@@ -223,7 +250,7 @@
       (if (and (string? root) (s/starts-with? root "/"))
         (let [index (cached cache [:files root personal? settings] 300000
                             #(snapshot io root personal? settings))
-              paths (if (s/blank? query) (:recent index) (rank (:entries index) query personal?))]
+              paths (file-results index query personal?)]
           (mapv #(file-row io root personal? %) paths))
         []))
     []))
