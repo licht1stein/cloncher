@@ -45,6 +45,14 @@
                             (catch _ e (if window/connected? true (throw e))))]
             (when failed (recur text "Could not save. Check the scratchpad path and retry."))))))))
 
+(defn- screenshot-bin []
+  (let [root (ec.sys/env "CLONCHER_ROOT")
+        installed (str root "/screenshot")
+        local (str root "/target/enchant/screenshot")]
+    (cond (ec.io.files/file? installed) installed
+          (ec.io.files/file? local) local
+          :else "screenshot")))
+
 (defn execute [config action]
   (case (:call action)
     :copy (command ["wl-copy" "--" (:text action)])
@@ -52,6 +60,9 @@
     :workspace/rename (when-let [label (ask "Workspace name")]
                         (when-not (s/blank? label) (command ["niri" "msg" "action" "set-workspace-name" "--" label])))
     :notes/scratchpad (note config)
+    :screen/screenshot-region (command ["niri" "msg" "action" "spawn" "--" (screenshot-bin) "region" "--delay" "150"])
+    :screen/screenshot-window (command ["niri" "msg" "action" "spawn" "--" (screenshot-bin) "window" "--delay" "150"])
+    :screen/screenshot-screen (command ["niri" "msg" "action" "spawn" "--" (screenshot-bin) "screen" "--delay" "150"])
     :packages/aur (when-let [query (ask "AUR search")]
                     (when-not (s/blank? query)
                       (let [root (or (ec.sys/env "CLONCHER_DOTFILES") (expand "~/dotfiles"))]

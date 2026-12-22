@@ -3,4 +3,5 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p target/enchant
 ec build -I enchant -o target/enchant/file-sample enchant/file_sample.ec
+ec build -I enchant -o target/enchant/screenshot enchant/screenshot_main.ec
 ec build -I enchant -o target/enchant/surface enchant/surface_main.ec

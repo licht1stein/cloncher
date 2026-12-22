@@ -46,7 +46,9 @@
                   (assert (= (if (:refresh row) :on :complete) (:status after)))
                   (if (:call action)
                     (assert (contains? #{:config/edit :workspace/rename :notes/scratchpad :packages/aur
-                                         :wifi/scan :bluetooth/scan :timers/remind :timers/sleep} (:call action)))
+                                         :wifi/scan :bluetooth/scan :timers/remind :timers/sleep
+                                         :screen/screenshot-region :screen/screenshot-window
+                                         :screen/screenshot-screen} (:call action)))
                     (assert (every? string? (actions/argv action "fixture"))))))))))))
 
 (doseq [[id menu] (:menus config)] (check-menu id menu))
