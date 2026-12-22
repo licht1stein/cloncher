@@ -16,7 +16,7 @@ install -d "$stage/enchant/host"
 install -m644 -t "$stage/enchant/host" enchant/host/*.py
 install -m755 -t "$stage/enchant/host" enchant/host/{pick,timer}
 enchant/build-display "$stage/display"
-ec build -o "$stage/file-sample" enchant/file_sample.ec
+ec build -I enchant -o "$stage/file-sample" enchant/file_sample.ec
 ec build -I enchant -o "$stage/display-main" enchant/display_main.ec
 
 font=$(fc-match -f '%{file}' 'JetBrainsMono Nerd Font')

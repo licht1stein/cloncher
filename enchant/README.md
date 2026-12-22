@@ -24,11 +24,14 @@ searches the full index, not just the preceding 80 results.
 
 Files and project file search show a right-hand pane in both Wayland
 renderers. Ctrl+Page Up/Down pages through the first 60 lines. The Enchant
-`file-sample` helper runs in the asynchronous probe slot; a late result
-for another path is ignored. It uses `dd` for bounded no-follow reads,
-`iconv` for text, `ffmpeg` for media thumbnails and `pdftoppm` for the
-first PDF page. Text samples stop at 64 KiB, media at 16 MiB. No preview
-files are written. After `enchant/build`, run `enchant/test-file-preview`.
+`file-sample` helper (`file_preview.ec`) runs in the asynchronous probe slot;
+a late result for another path is ignored. It uses `file` for MIME detection,
+`dd` for bounded no-follow reads, `iconv` for text, `zipinfo`/`bsdtar` for
+unextracted document previews (EPUB, DOCX, XLSX, PPTX, ODT/ODS/ODP),
+`ffmpeg` for image/video thumbnails and `pdftoppm` for the first PDF page.
+Text samples stop at 64 KiB, images at 64 MiB and archives at 128 MiB. No
+preview files are written. After `enchant/build`, run `enchant/test-file-preview`
+and `ec run -I enchant enchant/file_preview_test.ec`.
 
 ## Experimental Surface launcher
 

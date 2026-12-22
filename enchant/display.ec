@@ -28,7 +28,7 @@
         local (str root "/target/enchant/file-sample")]
     (cond (ec.io.files/file? installed) [installed path]
           (ec.io.files/file? local) [local path]
-          :else ["ec" "run" (str root "/enchant/file_sample.ec") path])))
+          :else ["ec" "run" "-I" (str root "/enchant") (str root "/enchant/file_sample.ec") path])))
 
 (defn- show-menu [msg]
   (let [opening (= "opening" (get msg 11))
