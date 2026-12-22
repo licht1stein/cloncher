@@ -7,9 +7,22 @@
 (def max-archive 134217728)
 (def max-image 67108864)
 (def max-entries 8192)
+(def preview-w 236)
+(def preview-h 252)
 
 (def documents
   #{"epub" "docx" "docm" "dotx" "xlsx" "xlsm" "xltx" "pptx" "pptm" "potx" "odt" "ods" "odp"})
+
+(def zip-archives
+  #{"zip" "jar" "war" "apk" "whl" "cbz"})
+
+(def tar-archives
+  #{"tar" "tgz" "tbz2" "txz" "tzst" "7z" "deb" "iso" "cpio" "ar"})
+
+(def archive-mimes
+  #{"application/zip" "application/x-tar" "application/x-7z-compressed"
+    "application/vnd.debian.binary-package" "application/x-archive"
+    "application/x-cpio" "application/x-iso9660-image"})
 
 (def hex
   (let [digits (vec (seq "0123456789abcdef"))]
@@ -20,12 +33,33 @@
        (nth hex (ec.data.bytes/at rgb (+ i 1)))
        (nth hex (ec.data.bytes/at rgb (+ i 2)))))
 
+(defn human-size [n]
+  (let [kib 1024
+        mib 1048576
+        gib 1073741824
+        fmt (fn [val unit]
+              (if (pos? unit)
+                (let [tenths (quot (+ (* val 10) (quot unit 2)) unit)
+                      whole (quot tenths 10)
+                      frac (mod tenths 10)]
+                  (if (zero? frac) (str whole) (str whole "." frac)))
+                "0"))]
+    (cond
+      (< n kib) (str n " B")
+      (< n mib) (str (fmt n kib) " KiB")
+      (< n gib) (str (fmt n mib) " MiB")
+      :else (str (fmt n gib) " GiB"))))
+
 (defn extension [path]
   (let [name (last (s/split (str path) "/"))
         dot (s/last-index-of name ".")]
     (if (and dot (pos? dot))
       (s/lower-case (subs name (inc dot)))
       "")))
+
+(defn tar-compound? [path]
+  (let [low (s/lower-case (last (s/split (str path) "/")))]
+    (boolean (re-find #"\.tar\.(gz|bz2|xz|zst|lz|lzma)$" low))))
 
 (defn decoded [value]
   (-> (str value)
@@ -112,6 +146,9 @@
   (and (string? name) (seq name)
        (not (re-find #"[\*\?\[]" name))))
 
+(defn- safe-arg-path [path]
+  (if (s/starts-with? path "-") (str "./" path) path))
+
 (defn- archive-preview [path ext size]
   (when (> size max-archive)
     (throw "Document exceeds 128 MiB limit"))
@@ -130,7 +167,7 @@
                                      (safe-entry-name? entry)
                                      (<= entry-size (min max-part @remaining))
                                      (< (- (ec.core.time/monotonic-time :millisecond) start) 2000))
-                            (let [[data rc] (ec.sys/cmd "timeout" ["-k" "1" "2" "bsdtar" "-xOf" path "--" entry])]
+                            (let [[data rc] (ec.sys/cmd "timeout" ["-k" "1" "2" "bsdtar" "-xOf" (safe-arg-path path) "--" entry])]
                               (when (zero? rc)
                                 (swap! remaining - (count data))
                                 data)))))
@@ -164,6 +201,74 @@
           (when-let [xml (read-part "content.xml")] (plain-markup xml))
           "")))))
 
+(defn- format-zip-entry [[name size]]
+  (if (s/ends-with? name "/")
+    (str "       dir  " name)
+    (let [sz (human-size size)
+          pad (s/join "" (repeat (max 1 (- 10 (count sz))) " "))]
+      (str pad sz "  " name))))
+
+(defn- list-zip [path detail]
+  (let [[out code] (ec.sys/cmd "timeout" ["-k" "1" "2" "zipinfo" "-l" "--" path])]
+    (when-not (zero? code) (throw "Archive listing failed"))
+    (let [entries (parse-zipinfo out)
+          n (count entries)
+          shown (mapv format-zip-entry (take 60 entries))]
+      [path (str detail " · " n (if (= 1 n) " entry" " entries")) shown []])))
+
+(defn- list-archive [path detail size]
+  (when (> size max-archive)
+    (throw "Archive exceeds 128 MiB limit"))
+  (let [[out code] (ec.sys/cmd "timeout" ["-k" "1" "2" "bsdtar" "-tf" (safe-arg-path path)])]
+    (when-not (zero? code) (throw "Archive listing failed"))
+    (let [entries (vec (remove empty? (s/split-lines out)))
+          n (count entries)]
+      [path (str detail " · " n (if (= 1 n) " entry" " entries"))
+       (format-lines (s/join "\n" (take 60 entries))) []])))
+
+(defn format-duration [seconds]
+  (let [total (max 0 (int (+ 0.5 seconds)))
+        h (quot total 3600)
+        m (quot (mod total 3600) 60)
+        sec (mod total 60)
+        pad2 #(if (< % 10) (str "0" %) (str %))]
+    (if (pos? h)
+      (str h ":" (pad2 m) ":" (pad2 sec))
+      (str m ":" (pad2 sec)))))
+
+(defn safe-file-uri [path]
+  (if (s/starts-with? path "/") (str "file:" path) (str "file:./" path)))
+
+(defn- audio-preview [path detail]
+  (let [[out code] (ec.sys/cmd "timeout"
+                               ["-k" "1" "2" "ffprobe" "-v" "quiet" "-print_format" "json"
+                                "-show_format" "-show_streams" (safe-file-uri path)])]
+    (when-not (zero? code) (throw "Audio probe failed"))
+    (let [info (ec.data.json/decode out)
+          fmt (get info "format")
+          stream (first (filter #(= "audio" (get % "codec_type")) (get info "streams")))
+          tags (into {}
+                     (map (fn [[k v]] [(s/lower-case (str k)) (str v)])
+                          (merge (get stream "tags") (get fmt "tags"))))
+          dur (try (when-let [d (or (get fmt "duration") (get stream "duration"))]
+                     (format-duration (parse-double (str d))))
+                   (catch _ nil))
+          br (try (when-let [b (or (get fmt "bit_rate") (get stream "bit_rate"))]
+                    (str (quot (parse-long (str b)) 1000) " kbps"))
+                  (catch _ nil))
+          sr (when-let [r (get stream "sample_rate")] (str r " Hz"))
+          codec (get stream "codec_name")
+          ch (or (get stream "channel_layout")
+                 (when-let [c (get stream "channels")] (str c " ch")))
+          lines (vec (remove nil?
+                             [(when-let [v (get tags "title")] (str "Title: " v))
+                              (when-let [v (get tags "artist")] (str "Artist: " v))
+                              (when-let [v (get tags "album")] (str "Album: " v))
+                              (when-let [v (or (get tags "date") (get tags "year"))] (str "Date: " v))
+                              (when dur (str "Duration: " dur))
+                              (when codec (str "Codec: " (s/join " · " (remove nil? [codec ch sr br]))))]))]
+      [path detail lines []])))
+
 (defn read-prefix [path blocks]
   (let [[data code] (ec.sys/cmd "dd" [(str "if=" path) "iflag=nofollow,nonblock"
                                      "bs=65536" (str "count=" blocks) "status=none"])]
@@ -174,74 +279,118 @@
   (let [[out code] (ec.sys/cmd "timeout" ["2" "file" "--brief" "--mime-type" "--" path])]
     (if (zero? code) (s/trim out) "application/octet-stream")))
 
-(defn safe-file-uri [path]
-  (if (s/starts-with? path "/") (str "file:" path) (str "file:./" path)))
+(defn- ascii-space? [b]
+  (or (= b 32) (= b 10) (= b 13) (= b 9)))
 
-(defn rgb->boxes [rgb]
-  (when-not (= (count rgb) (* 118 126 3)) (throw "Decode failed"))
-  (loop [x 0 y 0 start 0 color nil runs []]
-    (if (= y 126)
-      runs
-      (let [ink (when (< x 118) (pixel rgb (* 3 (+ x (* y 118)))))
-            next (if (and color (not= ink color))
-                   (conj runs ["box" (+ 384 (* 2 start)) (+ 79 (* 2 y)) (* 2 (- x start)) 2 0 color])
-                   runs)]
-        (if ink
-          (recur (inc x) y (if (= ink color) start x) ink next)
-          (recur 0 (inc y) 0 nil next))))))
+(defn parse-ppm-header [ppm]
+  (let [total (ec.data.bytes/size ppm)]
+    (when (and (>= total 11)
+               (= 80 (ec.data.bytes/at ppm 0))
+               (= 54 (ec.data.bytes/at ppm 1))
+               (ascii-space? (ec.data.bytes/at ppm 2)))
+      (let [read-int (fn [pos]
+                       (loop [i pos]
+                         (if (and (< i total) (ascii-space? (ec.data.bytes/at ppm i)))
+                           (recur (inc i))
+                           (loop [j i acc 0 digits 0]
+                             (let [b (when (< j total) (ec.data.bytes/at ppm j))]
+                               (if (and b (>= b 48) (<= b 57))
+                                 (recur (inc j) (+ (* acc 10) (- b 48)) (inc digits))
+                                 (when (pos? digits) [acc j])))))))]
+        (when-let [[w i1] (read-int 3)]
+          (when-let [[h i2] (read-int i1)]
+            (when-let [[maxv i3] (read-int i2)]
+              (when (and (= maxv 255) (< i3 total) (ascii-space? (ec.data.bytes/at ppm i3)))
+                (let [offset (inc i3)]
+                  (when (and (pos? w) (pos? h) (= total (+ offset (* w h 3))))
+                    [w h offset]))))))))))
+
+(defn ppm->boxes [ppm]
+  (let [[w h offset] (or (parse-ppm-header ppm) (throw "Decode failed"))
+        x0 (+ 384 (quot (- preview-w w) 2))
+        y0 (+ 79 (quot (- preview-h h) 2))]
+    (loop [x 0 y 0 start 0 color nil runs []]
+      (if (= y h)
+        runs
+        (let [ink (when (< x w) (pixel ppm (+ offset (* 3 (+ x (* y w))))))
+              next (if (and color (not= ink color))
+                     (conj runs ["box" (+ x0 start) (+ y0 y) (- x start) 1 0 color])
+                     runs)]
+          (if ink
+            (recur (inc x) y (if (= ink color) start x) ink next)
+            (recur 0 (inc y) 0 nil next)))))))
 
 (defn- thumbnail [path pdf?]
-  (let [vf "scale=118:126:force_original_aspect_ratio=decrease,pad=118:126:(ow-iw)/2:(oh-ih)/2:0x1f2c27"
-        [rgb code]
+  (let [vf (str "scale=" preview-w ":" preview-h ":flags=lanczos:force_original_aspect_ratio=decrease")
+        [ppm code]
         (if pdf?
           (let [[png rc] (ec.sys/cmd "timeout"
                                      ["-k" "1" "5" "pdftoppm" "-f" "1" "-l" "1"
-                                      "-singlefile" "-scale-to" "252" "-png" "--" path])]
+                                      "-singlefile" "-scale-to" "504" "-png" "--" path])]
             (when-not (zero? rc) (throw "PDF decode failed"))
             (ec.sys/cmd "timeout"
                         ["-k" "1" "5" "ffmpeg" "-v" "quiet" "-protocol_whitelist" "pipe"
                          "-threads" "1" "-i" "pipe:0" "-frames:v" "1" "-vf" vf
-                         "-threads" "1" "-pix_fmt" "rgb24" "-f" "rawvideo" "pipe:1"]
+                         "-threads" "1" "-pix_fmt" "rgb24" "-vcodec" "ppm" "-f" "image2pipe" "pipe:1"]
                         {:stdin png}))
           (ec.sys/cmd "timeout"
                       ["-k" "1" "5" "ffmpeg" "-v" "quiet" "-nostdin"
                        "-protocol_whitelist" "file,pipe" "-threads" "1"
                        "-i" (safe-file-uri path) "-frames:v" "1" "-vf" vf
-                       "-threads" "1" "-pix_fmt" "rgb24" "-f" "rawvideo" "pipe:1"]))]
+                       "-threads" "1" "-pix_fmt" "rgb24" "-vcodec" "ppm" "-f" "image2pipe" "pipe:1"]))]
     (when-not (zero? code) (throw "Decode failed"))
-    (rgb->boxes rgb)))
+    (ppm->boxes ppm)))
 
 (defn sample [path]
   (let [[status info] (ec.io.files/lstat path)]
-    (when-not (and (= :ok status) (:file? info)) (throw "Not a regular file"))
-    (let [size (:size info)]
-      (if (zero? size)
-        [path (str size " B · Empty") [] []]
-        (let [mime (detect-mime path)
-              ext (extension path)
-              detail (str size " B · " mime)]
-          (cond
-            (contains? documents ext)
-            (let [text (or (archive-preview path ext size) "")]
-              [path detail (format-lines text) []])
+    (when-not (= :ok status) (throw "Not accessible"))
+    (cond
+      (:symlink? info)
+      (let [[target rc] (ec.sys/cmd "readlink" ["--", path])]
+        [path "Symlink" (if (zero? rc) [(str "→ " (s/trim target))] []) []])
 
-            (= mime "application/pdf")
-            [path detail [] (thumbnail path true)]
+      (not (:file? info))
+      (throw "Not a regular file")
 
-            (and (s/starts-with? mime "image/") (not= mime "image/svg+xml"))
-            (if (> size max-image)
-              [path (str detail " · Too large") [] []]
-              [path detail [] (thumbnail path false)])
+      (zero? (:size info))
+      [path "0 B · Empty" [] []]
 
-            (s/starts-with? mime "video/")
-            [path detail [] (thumbnail path false)]
+      :else
+      (let [size (:size info)
+            mime (detect-mime path)
+            ext (extension path)
+            detail (str (human-size size) " · " mime)]
+        (cond
+          (contains? documents ext)
+          (let [text (or (archive-preview path ext size) "")]
+            [path detail (format-lines text) []])
 
-            :else
-            (let [data (read-prefix path 1)]
-              (if (s/includes? data "\u0000")
-                [path (str detail " · Binary") [] []]
-                (let [[clean _] (ec.sys/cmd "iconv" ["-c" "-f" "UTF-8" "-t" "UTF-8"] {:stdin data})]
-                  [path detail (format-lines clean) []])))))))))
+          (or (contains? zip-archives ext) (= mime "application/zip"))
+          (list-zip path detail)
+
+          (or (contains? tar-archives ext) (tar-compound? path) (contains? archive-mimes mime))
+          (list-archive path detail size)
+
+          (= mime "application/pdf")
+          [path detail [] (thumbnail path true)]
+
+          (and (s/starts-with? mime "image/") (not= mime "image/svg+xml"))
+          (if (> size max-image)
+            [path (str detail " · Too large") [] []]
+            [path detail [] (thumbnail path false)])
+
+          (s/starts-with? mime "video/")
+          [path detail [] (thumbnail path false)]
+
+          (s/starts-with? mime "audio/")
+          (audio-preview path detail)
+
+          :else
+          (let [data (read-prefix path 1)]
+            (if (s/includes? data "\u0000")
+              [path (str detail " · Binary") [] []]
+              (let [[clean _] (ec.sys/cmd "iconv" ["-c" "-f" "UTF-8" "-t" "UTF-8"] {:stdin data})]
+                [path detail (format-lines clean) []]))))))))
 
 (defn preview [path]
   (try (sample path)

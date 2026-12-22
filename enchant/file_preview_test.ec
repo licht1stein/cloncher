@@ -1,9 +1,18 @@
 (ns file-preview-test (:require [file-preview :as fp] [ec.str :as s]))
 
 ;; Pure helper checks
+(assert (= "0 B" (fp/human-size 0)))
+(assert (= "512 B" (fp/human-size 512)))
+(assert (= "1.5 KiB" (fp/human-size 1536)))
+(assert (= "2 MiB" (fp/human-size 2097152)))
+(assert (= "0:05" (fp/format-duration 5.1)))
+(assert (= "1:02:03" (fp/format-duration 3723.0)))
 (assert (= "pdf" (fp/extension "/tmp/dir.v1/Report.PDF")))
 (assert (= "" (fp/extension "/tmp/dir.v1/Makefile")))
 (assert (= "" (fp/extension "/tmp/.hidden")))
+(assert (fp/tar-compound? "/tmp/backup.tar.gz"))
+(assert (fp/tar-compound? "/tmp/archive.TAR.ZST"))
+(assert (not (fp/tar-compound? "/tmp/notes.txt")))
 (assert (= "a < b & 'c' \"d\" e" (fp/decoded "a &lt; b &amp; &#39;c&#39; &quot;d&quot;&nbsp;e")))
 (assert (= "Title\nBody cell\tval"
            (fp/plain-markup "<head><style>x{}</style></head><h1>Title</h1><p>Body cell</td><td>val</p>")))
@@ -28,7 +37,7 @@
              (fp/epub-order ["META-INF/container.xml" "OEBPS/content.opf" "OEBPS/ch1.xhtml" "OEBPS/ch2.xhtml"]
                             #(get files %)))))
 
-(defn- make-zip [dir archive entries]
+(defn- make-archive [dir archive format entries]
   (let [stage (str dir "/stage-" (ec.core.time/monotonic-time :nanosecond))]
     (doseq [[rel content] entries]
       (let [full (str stage "/" rel)
@@ -36,8 +45,11 @@
             parent (subs full 0 cut)]
         (ec.sys/cmd "mkdir" ["-p" parent])
         (spit full content)))
-    (let [[_ rc] (ec.sys/cmd "bsdtar" (into ["--format" "zip" "-cf" archive "-C" stage] (mapv first entries)))]
-      (assert (zero? rc) (str "Failed to create zip " archive)))
+    (let [args (if (= format :zip)
+                 (into ["--format" "zip" "-cf" archive "-C" stage] (mapv first entries))
+                 (into ["-czf" archive "-C" stage] (mapv first entries)))
+          [_ rc] (ec.sys/cmd "bsdtar" args)]
+      (assert (zero? rc) (str "Failed to create archive " archive)))
     (ec.sys/cmd "rm" ["-rf" stage])))
 
 (let [[raw _] (ec.sys/cmd "mktemp" ["-d"])
@@ -74,16 +86,52 @@
         (assert (empty? lines))
         (assert (empty? image))))
 
-    ;; Symlink rejected
+    ;; Symlink shows target without following
     (let [link (str dir "/link.txt")]
       (ec.sys/cmd "ln" ["-s" (str dir "/notes.txt") link])
       (let [[p detail lines image] (fp/preview link)]
         (assert (= link p))
-        (assert (= "Preview unavailable" detail))
-        (assert (empty? lines))
+        (assert (= "Symlink" detail))
+        (assert (= [(str "→ " dir "/notes.txt")] lines))
         (assert (empty? image))))
 
-    ;; SVG previewed as text, not failed through ffmpeg
+    ;; Zip archive lists entries with sizes
+    (let [z (str dir "/bundle.zip")]
+      (make-archive dir z :zip [["README.md" "hello world"]
+                                ["src/app.ec" "(println 1)"]])
+      (let [[p detail lines image] (fp/preview z)]
+        (assert (= z p))
+        (assert (s/includes? detail "2 entries"))
+        (assert (= 2 (count lines)))
+        (assert (some #(s/includes? % "README.md") lines))
+        (assert (some #(s/includes? % "src/app.ec") lines))
+        (assert (empty? image))))
+
+    ;; Tar.gz archive lists entries
+    (let [tgz (str dir "/release.tar.gz")]
+      (make-archive dir tgz :tgz [["bin/run" "#!/bin/sh"]
+                                  ["docs/guide.txt" "hello"]])
+      (let [[p detail lines image] (fp/preview tgz)]
+        (assert (= tgz p))
+        (assert (s/includes? detail "2 entries"))
+        (assert (some #(s/includes? % "bin/run") lines))
+        (assert (some #(s/includes? % "docs/guide.txt") lines))
+        (assert (empty? image))))
+
+    ;; Audio metadata preview
+    (let [ogg (str dir "/tone.ogg")
+          [_ rc] (ec.sys/cmd "ffmpeg" ["-v" "quiet" "-y" "-f" "lavfi" "-i" "sine=frequency=440:duration=2"
+                                       "-metadata" "title=Test Track" "-metadata" "artist=Cloncher" ogg])]
+      (assert (zero? rc))
+      (let [[p detail lines image] (fp/preview ogg)]
+        (assert (= ogg p))
+        (assert (s/includes? detail "audio/"))
+        (assert (some #(= "Title: Test Track" %) lines))
+        (assert (some #(= "Artist: Cloncher" %) lines))
+        (assert (some #(s/starts-with? % "Duration: 0:02") lines))
+        (assert (empty? image))))
+
+    ;; SVG previewed as text
     (let [svg (str dir "/icon.svg")]
       (spit svg "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"10\" height=\"10\"/></svg>")
       (let [[p detail lines image] (fp/preview svg)]
@@ -92,15 +140,17 @@
         (assert (s/includes? (first lines) "<svg"))
         (assert (empty? image))))
 
-    ;; PNG image thumbnail
+    ;; PNG image thumbnail at 1px scanline height, centered
     (let [png (str dir "/magenta.png")
-          [_ rc] (ec.sys/cmd "magick" ["-size" "200x100" "xc:#ff00ff" png])]
+          [_ rc] (ec.sys/cmd "magick" ["-size" "400x200" "xc:#ff00ff" png])]
       (assert (zero? rc))
       (let [[p detail lines image] (fp/preview png)]
         (assert (= png p))
         (assert (s/includes? detail "image/png"))
         (assert (empty? lines))
-        (assert (some #(and (= "box" (first %)) (s/starts-with? (last %) "#ff00f")) image))))
+        (assert (= 118 (count image)))
+        (assert (every? #(= 1 (nth % 4)) image))
+        (assert (some #(and (= "box" (first %)) (= 236 (nth % 3)) (s/starts-with? (last %) "#ff00f")) image))))
 
     ;; PDF thumbnail
     (let [pdf (str dir "/doc.pdf")
@@ -125,7 +175,7 @@
 
     ;; DOCX document preview
     (let [docx (str dir "/memo.docx")]
-      (make-zip dir docx [["word/document.xml" "<w:document><w:body><w:p><w:t>Hello DOCX</w:t></w:p></w:body></w:document>"]])
+      (make-archive dir docx :zip [["word/document.xml" "<w:document><w:body><w:p><w:t>Hello DOCX</w:t></w:p></w:body></w:document>"]])
       (let [[p _ lines image] (fp/preview docx)]
         (assert (= docx p))
         (assert (= ["Hello DOCX"] lines))
@@ -133,8 +183,8 @@
 
     ;; XLSX spreadsheet preview
     (let [xlsx (str dir "/budget.xlsx")]
-      (make-zip dir xlsx [["xl/sharedStrings.xml" "<sst><si><t>Total</t></si></sst>"]
-                          ["xl/worksheets/sheet1.xml" "<worksheet><sheetData><row><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\"><v>99</v></c></row></sheetData></worksheet>"]])
+      (make-archive dir xlsx :zip [["xl/sharedStrings.xml" "<sst><si><t>Total</t></si></sst>"]
+                                   ["xl/worksheets/sheet1.xml" "<worksheet><sheetData><row><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\"><v>99</v></c></row></sheetData></worksheet>"]])
       (let [[p _ lines image] (fp/preview xlsx)]
         (assert (= xlsx p))
         (assert (= ["A1  Total" "B1  99"] lines))
@@ -142,8 +192,8 @@
 
     ;; PPTX slides ordered numerically
     (let [pptx (str dir "/deck.pptx")]
-      (make-zip dir pptx [["ppt/slides/slide2.xml" "<p:sld><a:t>Second slide</a:t></p:sld>"]
-                          ["ppt/slides/slide1.xml" "<p:sld><a:t>First slide</a:t></p:sld>"]])
+      (make-archive dir pptx :zip [["ppt/slides/slide2.xml" "<p:sld><a:t>Second slide</a:t></p:sld>"]
+                                   ["ppt/slides/slide1.xml" "<p:sld><a:t>First slide</a:t></p:sld>"]])
       (let [[p _ lines image] (fp/preview pptx)]
         (assert (= pptx p))
         (assert (= ["First slide" "" "Second slide"] lines))
@@ -151,7 +201,7 @@
 
     ;; ODT document preview
     (let [odt (str dir "/letter.odt")]
-      (make-zip dir odt [["content.xml" "<office:text><text:p>OpenDocument hello</text:p></office:text>"]])
+      (make-archive dir odt :zip [["content.xml" "<office:text><text:p>OpenDocument hello</text:p></office:text>"]])
       (let [[p _ lines image] (fp/preview odt)]
         (assert (= odt p))
         (assert (= ["OpenDocument hello"] lines))
@@ -159,10 +209,10 @@
 
     ;; EPUB spine order preview
     (let [epub (str dir "/book.epub")]
-      (make-zip dir epub [["META-INF/container.xml" "<container><rootfile full-path=\"OEBPS/content.opf\"/></container>"]
-                          ["OEBPS/content.opf" "<package><manifest><item id=\"b\" href=\"p2.xhtml\"/><item id=\"a\" href=\"p1.xhtml\"/></manifest><spine><itemref idref=\"a\"/><itemref idref=\"b\"/></spine></package>"]
-                          ["OEBPS/p2.xhtml" "<html><body><p>Chapter Two</p></body></html>"]
-                          ["OEBPS/p1.xhtml" "<html><body><p>Chapter One</p></body></html>"]])
+      (make-archive dir epub :zip [["META-INF/container.xml" "<container><rootfile full-path=\"OEBPS/content.opf\"/></container>"]
+                                   ["OEBPS/content.opf" "<package><manifest><item id=\"b\" href=\"p2.xhtml\"/><item id=\"a\" href=\"p1.xhtml\"/></manifest><spine><itemref idref=\"a\"/><itemref idref=\"b\"/></spine></package>"]
+                                   ["OEBPS/p2.xhtml" "<html><body><p>Chapter Two</p></body></html>"]
+                                   ["OEBPS/p1.xhtml" "<html><body><p>Chapter One</p></body></html>"]])
       (let [[p _ lines image] (fp/preview epub)]
         (assert (= epub p))
         (assert (= ["Chapter One" "" "Chapter Two"] lines))

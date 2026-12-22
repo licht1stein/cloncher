@@ -34,9 +34,9 @@
                                                    (px scale size))
                                     left top width (- ph top))))
       "spinner" (ec.gfx/draw-text-aa fb left top "*" color "mono" (px scale 13))
-      "box" (if (>= w 600)
-              (ec.gfx/fill-rect fb 0 top pw height color)
-              (ec.gfx/rounded-rect fb left top width height (px scale a) color 0 0 0 0 pw ph))
+      "box" (cond (>= w 600) (ec.gfx/fill-rect fb 0 top pw height color)
+                  (zero? a) (ec.gfx/fill-rect fb left top width height color)
+                  :else (ec.gfx/rounded-rect fb left top width height (px scale a) color 0 0 0 0 pw ph))
       nil)))
 
 (defn render! [c [_ w h commands extra]]

@@ -27,11 +27,13 @@ renderers. Ctrl+Page Up/Down pages through the first 60 lines. The Enchant
 `file-sample` helper (`file_preview.ec`) runs in the asynchronous probe slot;
 a late result for another path is ignored. It uses `file` for MIME detection,
 `dd` for bounded no-follow reads, `iconv` for text, `zipinfo`/`bsdtar` for
-unextracted document previews (EPUB, DOCX, XLSX, PPTX, ODT/ODS/ODP),
-`ffmpeg` for image/video thumbnails and `pdftoppm` for the first PDF page.
-Text samples stop at 64 KiB, images at 64 MiB and archives at 128 MiB. No
-preview files are written. After `enchant/build`, run `enchant/test-file-preview`
-and `ec run -I enchant enchant/file_preview_test.ec`.
+archive listings (ZIP, TAR, 7z, DEB, etc.) and unextracted document previews
+(EPUB, DOCX, XLSX, PPTX, ODT/ODS/ODP), `ffprobe` for audio metadata, `ffmpeg`
+(Lanczos 236×252) for image/video thumbnails and `pdftoppm` for the first PDF
+page. Symlinks show their target without following. Text samples stop at 64 KiB,
+images at 64 MiB and archives at 128 MiB. No preview files are written. After
+`enchant/build`, run `enchant/test-file-preview` and
+`ec run -I enchant enchant/file_preview_test.ec`.
 
 ## Experimental Surface launcher
 
