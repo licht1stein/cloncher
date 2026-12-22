@@ -3,6 +3,8 @@
  ;; :scratchpad "~/org/scratchpad.org"
  ;; Folder where native screenshots are saved (default "~/Screenshots").
  ;; :screenshots-dir "~/Screenshots"
+ ;; Folder where native recordings are saved (default "~/Videos").
+ ;; :recordings-dir "~/Videos"
  ;; The daemon records every clipboard change into an encrypted history when this is true.
  :clipboard-history false
  ;; File search (/) indexes your home folder. Build output, dependency and cache

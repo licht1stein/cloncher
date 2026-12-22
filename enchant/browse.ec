@@ -12,6 +12,15 @@
   (let [env (:env io)]
     (str (or (env "CLONCHER_DOTFILES") (str (env "HOME") "/dotfiles")) "/bin/menu/" file)))
 
+(defn- record-bin [io]
+  (let [env (:env io)
+        root (env "CLONCHER_ROOT")
+        installed (when (and (string? root) (not (s/blank? root))) (str root "/record"))
+        local (when (and (string? root) (not (s/blank? root))) (str root "/target/enchant/record"))]
+    (cond (and installed (ec.io.files/file? installed)) installed
+          (and local (ec.io.files/file? local)) local
+          :else (script io "wf_recorder.clj"))))
+
 (defn- file-actions [io path parent]
   ;; Only the selected file needs a MIME probe. Paths are positional arguments.
   (let [open ["sh" "-c" (str "case $(file --brief --mime-type -- \"$1\") in "
@@ -24,7 +33,7 @@
               (item "Reveal in Dired" "r" reveal)
               (item "Copy path" "c" ["wl-copy" "--" path])]]
     (if (re-find #"(?i)\.(m4a|mp3|mp4|mkv|mov|webm|wav|flac|ogg|opus|aac|avi)$" path)
-      (conj base (item "Transcribe" nil [(script io "wf_recorder.clj") "transcribe" "--file" path]))
+      (conj base (item "Transcribe" nil [(record-bin io) "transcribe" "--file" path]))
       base)))
 
 (defn- file-row [io root personal? relative]

@@ -4,4 +4,6 @@ cd "$(dirname "$0")/.."
 mkdir -p target/enchant
 ec build -I enchant -o target/enchant/file-sample enchant/file_sample.ec
 ec build -I enchant -o target/enchant/screenshot enchant/screenshot_main.ec
+ec build -I enchant -o target/enchant/record enchant/record_main.ec
+ec build -I enchant -o target/enchant/camera enchant/camera_main.ec
 ec build -I enchant -o target/enchant/surface enchant/surface_main.ec

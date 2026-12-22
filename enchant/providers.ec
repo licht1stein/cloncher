@@ -44,9 +44,25 @@
 (defn- row [label argv] {:label label :action {:argv argv}})
 (defn- text [s] (when (and (string? s) (not (ec.str/blank? s))) s))
 (defn- bin-dir [env] (str (or (text (env "CLONCHER_DOTFILES")) (str (env "HOME") "/dotfiles")) "/bin/"))
+(defn- record-bin [env]
+  (let [root (text (env "CLONCHER_ROOT"))
+        installed (when root (str root "/record"))
+        local (when root (str root "/target/enchant/record"))]
+    (cond (and installed (ec.io.files/file? installed)) installed
+          (and local (ec.io.files/file? local)) local
+          :else (str (bin-dir env) "menu/wf_recorder.clj"))))
+(defn- camera-bin [env]
+  (let [root (text (env "CLONCHER_ROOT"))
+        installed (when root (str root "/camera"))
+        local (when root (str root "/target/enchant/camera"))]
+    (cond (and installed (ec.io.files/file? installed)) installed
+          (and local (ec.io.files/file? local)) local
+          :else nil)))
 (defn live-commands []
-  [(recording-command (str (bin-dir ec.sys/env) "menu/wf_recorder.clj"))
-   backup-command dnd-command inhibit-command vpn-command])
+  (let [cam (camera-bin ec.sys/env)]
+    (vec (concat [(recording-command (record-bin ec.sys/env))]
+                 (when cam [[cam "status" "--edn"]])
+                 [backup-command dnd-command inhibit-command vpn-command]))))
 (defn- lines [s] (filter text (ec.str/split s "\n")))
 (defn- json [s] (try (ec.data.json/decode s) (catch _ nil)))
 (defn- array [s] (let [v (json s)] (if (vector? v) v [])))
@@ -366,15 +382,41 @@
   (when (:recording status)
     (assoc (row "Stop recording" [script "stop"]) :icon "󰓛" :subtitle "recording")))
 
-(defn- recording [run script]
-  (let [stop (stop-recording (recorder-status run script) script)]
+(defn- camera-status [run cam]
+  (if cam (try (read-string (run [cam "status" "--edn"])) (catch _ {})) {}))
+
+(defn- stop-camera [status cam]
+  (when (and cam (:running status))
+    (assoc (row "Hide talking head" [cam "stop"]) :icon "󰖠" :subtitle "camera overlay active")))
+
+(defn- recording [run script cam]
+  (let [stop (stop-recording (recorder-status run script) script)
+        cam-st (camera-status run cam)
+        cam-rows (when cam
+                   (let [cams (array (run [cam "cameras"]))
+                         toggle (if (:running cam-st)
+                                  (assoc (row "Hide talking head" [cam "stop"]) :icon "󰖠" :subtitle "active")
+                                  (assoc (row "Show talking head" [cam "toggle"]) :icon "󰖠" :subtitle "circular webcam bubble"))
+                         sizes [(assoc (row "Talking head: Small" [cam "resize" "s"]) :icon "󰖠" :subtitle "180px")
+                                (assoc (row "Talking head: Medium" [cam "resize" "m"]) :icon "󰖠" :subtitle "240px")
+                                (assoc (row "Talking head: Large" [cam "resize" "l"]) :icon "󰖠" :subtitle "320px")]
+                         picks (when (> (count cams) 1)
+                                 (mapv (fn [c]
+                                         (let [dev (get c "device")
+                                               nm (or (text (get c "name")) dev)]
+                                           (assoc (row (str "Camera: " nm) [cam "select" dev])
+                                                  :icon "󰄀"
+                                                  :subtitle (if (= dev (:device cam-st)) "selected" dev))))
+                                       cams))]
+                     (vec (concat [toggle] sizes picks))))]
     (into (if stop [stop] [])
           (concat
            (mapcat (fn [[label mode icon]]
                      [(assoc (row label [script mode]) :icon icon)
                       (assoc (row (str label " + audio") [script mode "--mic"]) :icon icon)])
                    [["Region" "region" "󱂬"] ["Screen" "screen" "󰹑"] ["Window" "window" "󰖯"]])
-           [(assoc (row "Audio only" [script "audio"]) :icon "󰍬" :subtitle "mic + speakers")]))))
+           [(assoc (row "Audio only" [script "audio"]) :icon "󰍬" :subtitle "mic + speakers")]
+           cam-rows))))
 
 (defn- format-key [key]
   (reduce (fn [s [from to]] (ec.str/replace s from to)) key
@@ -453,9 +495,11 @@
 (defn- live [io bin]
   ;; A missing optional service shouldn't hide the other stop actions.
   (let [run (fn [args] (try (or ((:run io) args) "") (catch _ "")))
-        script (str bin "menu/wf_recorder.clj")
+        script (record-bin (:env io))
+        cam (camera-bin (:env io))
         status (recorder-status run script)
         items [(stop-recording status script)
+               (stop-camera (camera-status run cam) cam)
                (try (cast-item io bin) (catch _ nil))
                (when (= "active" (ec.str/trim (run backup-command)))
                  (assoc (row "Stop backup" [(str bin "menu/sync_status.clj") "backup-stop"])
@@ -507,7 +551,7 @@
              (row "Theme settings" ["noctalia" "msg" "settings-open" "appearance"])]
       :focus [(dnd-row (enabled? (run dnd-command)))
               (radio "Caffeine" "󰅶" (caffeine? run) "caffeine-toggle")]
-      :record (recording run (str bin "menu/wf_recorder.clj"))
+      :record (recording run (record-bin (:env io)) (camera-bin (:env io)))
       :claude (accounts run (str bin "menu/claude_account.clj"))
       :mail-auth (vec (keep (fn [a] (when-let [name (text (get a "account"))]
                                       (row (str "Authorize " name) ["kitty" (str bin "email.clj") "authorize" name])))
