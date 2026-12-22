@@ -2,10 +2,10 @@
                          [ec.str :as s]))
 
 ;; Pure-Enchant Wayland screenshot & annotation tool:
-;; - Translucent fullscreen layer-shell region selector (replaces slurp)
+;; - Translucent fullscreen layer-shell region selector with arrow cursor & size badge
 ;; - zwlr_screencopy_manager_v1 capture into wl_shm (replaces grim)
-;; - Native Wayland preview & annotation overlay (replaces satty)
-;; - Lossless PNG compositing & encoding via ffmpeg
+;; - Native Wayland preview & annotation overlay with arrows, auto-increment
+;;   numbered stamps, rectangles, highlights, Gaussian blur, and clickable toolbar
 
 (defn- send! [c obj op words]
   (ec.wl/send (:fd @c) obj op words []))
@@ -67,11 +67,9 @@
             (swap! c assoc :synced? true))))
       (recur until))))
 
-;; ---- 1x1 SHM buffers & synchronized rect subsurfaces ----
+;; ---- SHM buffers & synchronized rect subsurfaces ----
 
-(defn- raw-1x1-buffer!
-  "Create a 1x1 ARGB8888 wl_buffer from a 4-byte ASCII/NUL premultiplied BGRA string."
-  [c bytes4]
+(defn- raw-1x1-buffer! [c bytes4]
   (let [mem (ec.wl/create-shm 4)
         pool (allocate! c)
         buffer (allocate! c)
@@ -83,9 +81,7 @@
     (ec.wl/munmap-pool (:pool-id mem))
     buffer))
 
-(defn- opaque-1x1-buffer!
-  "Create a 1x1 opaque ARGB8888 wl_buffer from a 0xffRRGGBB integer."
-  [c argb]
+(defn- opaque-1x1-buffer! [c argb]
   (let [mem (ec.wl/create-shm 4)
         pool (allocate! c)
         buffer (allocate! c)
@@ -123,9 +119,7 @@
     (do (send! c surface 1 [0 0 0])
         (send! c surface 6 []))))
 
-(defn- upload-raw-buffer!
-  "Upload raw pixel bytes into a wl_buffer of (w, h, stride, format)."
-  [c raw w h stride wl-format]
+(defn- upload-raw-buffer! [c raw w h stride wl-format]
   (let [size (* stride h)
         mem (ec.wl/create-shm size)
         pool (allocate! c)
@@ -138,9 +132,7 @@
     (ec.wl/munmap-pool (:pool-id mem))
     buffer))
 
-(defn- upload-fb-buffer!
-  "Upload an ec.gfx framebuffer (w x h) into an opaque XRGB8888 wl_buffer."
-  [c fb w h]
+(defn- upload-fb-buffer! [c fb w h]
   (let [stride (* w 4)
         size (* stride h)
         mem (ec.wl/create-shm size)
@@ -156,8 +148,27 @@
 
 ;; ---- Interactive region selector (replaces slurp) ----
 
+(def badge-w 104)
+(def badge-h 24)
+
+(defn- draw-size-badge! [c x y w h cw]
+  (let [{:keys [badge-fb badge-layer]} @c
+        fb (or badge-fb (ec.gfx/create badge-w badge-h))
+        label (str w "×" h)
+        bx (min (max 4 (- cw badge-w 4)) x)
+        by (if (>= y (+ badge-h 8)) (- y badge-h 6) (+ y 6))]
+    (ec.gfx/fill-rect fb 0 0 badge-w badge-h 0xff0a1512)
+    (ec.gfx/fill-rect fb 0 0 badge-w 1 0xffb9d65b)
+    (ec.gfx/fill-rect fb 0 (- badge-h 1) badge-w 1 0xffb9d65b)
+    (ec.gfx/fill-rect fb 0 0 1 badge-h 0xffb9d65b)
+    (ec.gfx/fill-rect fb (- badge-w 1) 0 1 badge-h 0xffb9d65b)
+    (ec.gfx/draw-text-aa fb 10 5 label 0xffdae5df "mono" 12)
+    (let [buf (upload-fb-buffer! c fb badge-w badge-h)]
+      (swap! c assoc :badge-fb fb)
+      (place-rect! c badge-layer buf bx by badge-w badge-h))))
+
 (defn- draw-selection! [c]
-  (let [{:keys [canvas anchor current surface vp clear-buf dim-buf border-buf masks borders]} @c
+  (let [{:keys [canvas anchor current surface vp clear-buf dim-buf border-buf masks borders badge-layer]} @c
         [cw ch] canvas]
     (if (and anchor current)
       (let [{:keys [x y w h]} (logic/normalize-box anchor current cw ch)
@@ -173,11 +184,13 @@
           (do (place-rect! c (nth borders 0) border-buf x y w bw)
               (place-rect! c (nth borders 1) border-buf x (- (+ y h) bw) w bw)
               (place-rect! c (nth borders 2) border-buf x y bw h)
-              (place-rect! c (nth borders 3) border-buf (- (+ x w) bw) y bw h))
-          (doseq [b borders] (place-rect! c b 0 0 0 0 0)))
+              (place-rect! c (nth borders 3) border-buf (- (+ x w) bw) y bw h)
+              (draw-size-badge! c x y w h cw))
+          (do (doseq [b borders] (place-rect! c b 0 0 0 0 0))
+              (place-rect! c badge-layer 0 0 0 0 0)))
         (send! c surface 6 []))
       (do
-        (doseq [r (concat masks borders)] (place-rect! c r 0 0 0 0 0))
+        (doseq [r (concat masks borders [badge-layer])] (place-rect! c r 0 0 0 0 0))
         (send! c vp 2 [cw ch])
         (send! c surface 1 [dim-buf 0 0])
         (send! c surface 2 [0 0 cw ch])
@@ -205,18 +218,19 @@
                         :cursor-mgr cursor-mgr :last-draw 0})
         (send! c compositor 0 [surface])
         (send! c shell 0 (into [layer surface 0 3] (ec.wl/pack-str "cloncher-screenshot")))
-        (send! c layer 1 [15]) ;; anchor all edges
+        (send! c layer 1 [15])
         (send! c layer 0 [0 0])
-        (send! c layer 2 [-1]) ;; exclusive zone -1
-        (send! c layer 4 [1])  ;; exclusive keyboard
+        (send! c layer 2 [-1])
+        (send! c layer 4 [1])
         (send! c vp 1 [viewport surface])
         (let [clear-buf (raw-1x1-buffer! c nil)
               dim-buf (raw-1x1-buffer! c "\u0000\u0000\u0000X") ;; 35% translucent black
               border-buf (opaque-1x1-buffer! c 0xffb9d65b)
               masks (vec (repeatedly 4 #(make-rect-layer! c surface)))
-              borders (vec (repeatedly 4 #(make-rect-layer! c surface)))]
+              borders (vec (repeatedly 4 #(make-rect-layer! c surface)))
+              badge-layer (make-rect-layer! c surface)]
           (swap! c merge {:clear-buf clear-buf :dim-buf dim-buf :border-buf border-buf
-                          :masks masks :borders borders}))
+                          :masks masks :borders borders :badge-layer badge-layer}))
         (send! c surface 6 [])
         (loop []
           (let [st @c]
@@ -267,7 +281,7 @@
                                   x (quot (signed (nth words 2)) 256)
                                   y (quot (signed (nth words 3)) 256)]
                               (when-let [cd (:cursor-dev st)]
-                                (send! c cd 1 [serial 9])) ;; 9 = crosshair
+                                (send! c cd 1 [serial 1])) ;; 1 = default arrow pointer
                               (swap! c assoc :current [x y]))
                           2 (let [x (quot (signed (nth words 1)) 256)
                                   y (quot (signed (nth words 2)) 256)]
@@ -292,7 +306,7 @@
       (finally
         (ec.wl/close-client (:fd @c))))))
 
-;; ---- Wayland zwlr_screencopy_manager_v1 capture (replaces grim) ----
+;; ---- Wayland zwlr_screencopy_manager_v1 capture ----
 
 (defn- focused-output-name []
   (try
@@ -317,7 +331,7 @@
             (cond
               (= obj sync-id)
               (swap! c assoc :outputs-synced? true)
-              (= op 4) ;; wl_output.name (v4)
+              (= op 4)
               (let [oname (:str (ec.wl/unpack-str words 0))]
                 (swap! c update :bound-outputs
                        (fn [xs] (mapv #(if (= (:id %) obj) (assoc % :name oname) %) xs))))
@@ -325,10 +339,25 @@
         (recur until)))
     (:bound-outputs @c)))
 
-(defn capture-raw!
-  "Capture output (or region) via zwlr_screencopy_manager_v1.
-   Returns {:raw bytes :width w :height h :stride stride :format fmt :y-invert? bool}."
-  [region]
+(defn- normalize-to-bgra!
+  "Normalize any SHM format / stride / y-invert capture into tightly packed BGRA."
+  [{:keys [raw width height stride format y-invert?]}]
+  (if (and (zero? format) (= stride (* width 4)) (not y-invert?))
+    {:raw raw :width width :height height :stride stride :format 0}
+    (let [fmt (or (logic/pix-fmt format) (throw (str "Unsupported SHM format: " format)))
+          row-pixels (quot stride 4)
+          filters (vec (remove nil?
+                               [(when (> row-pixels width) (str "crop=" width ":" height ":0:0"))
+                                (when y-invert? "vflip")]))
+          args (vec (concat ["-v" "error" "-f" "rawvideo" "-pix_fmt" fmt
+                             "-s" (str row-pixels "x" height) "-i" "pipe:0"]
+                            (when (seq filters) ["-vf" (s/join "," filters)])
+                            ["-frames:v" "1" "-pix_fmt" "bgra" "-f" "rawvideo" "pipe:1"]))
+          [out rc] (ec.sys/cmd "ffmpeg" args {:stdin raw})]
+      (when-not (zero? rc) (throw "Could not normalize captured buffer"))
+      {:raw out :width width :height height :stride (* width 4) :format 0})))
+
+(defn capture-raw! [region]
   (let [c (connect-wl!)]
     (try
       (discover-globals! c)
@@ -369,8 +398,8 @@
                           mem (:mem st)
                           raw (ec.io.files/read (str "/proc/self/fd/" (:fd mem)))]
                       (ec.wl/munmap-pool (:pool-id mem))
-                      {:raw raw :width width :height height :stride stride
-                       :format format :y-invert? (:y-invert? st)})
+                      (normalize-to-bgra! {:raw raw :width width :height height :stride stride
+                                           :format format :y-invert? (:y-invert? st)}))
 
                     (:failed? st)
                     (do (when-let [mem (:mem st)] (ec.wl/munmap-pool (:pool-id mem)))
@@ -413,96 +442,162 @@
           [raw rc2] (ec.sys/cmd "ffmpeg" ["-v" "error" "-i" png-path "-frames:v" "1"
                                           "-pix_fmt" "bgra" "-f" "rawvideo" "pipe:1"])]
       (when-not (zero? rc2) (throw "Could not decode window PNG"))
-      {:raw raw :width w :height h :stride (* w 4) :format 0 :y-invert? false})))
+      {:raw raw :width w :height h :stride (* w 4) :format 0})))
+
+(defn- bake-bgra!
+  "Composite image-space annotations onto raw BGRA pixels via magick; returns BGRA bytes."
+  [{:keys [raw width height]} annotations]
+  (if (empty? annotations)
+    raw
+    (let [draw-args (logic/magick-annotation-args annotations width height)
+          args (vec (concat ["-size" (str width "x" height) "-depth" "8" "bgra:-"]
+                            draw-args
+                            ["-depth" "8" "bgra:-"]))
+          [out rc] (ec.sys/cmd "magick" args {:stdin raw})]
+      (if (and (zero? rc) (= (ec.data.bytes/size out) (* width height 4)))
+        out
+        raw))))
 
 (defn encode-png!
-  "Composite optional annotations onto captured raw pixels and write PNG to out-path."
-  [{:keys [raw width height stride format y-invert?]} annotations out-path]
-  (let [fmt (or (logic/pix-fmt format) (throw (str "Unsupported SHM format: " format)))
-        row-pixels (quot stride 4)
-        filters (vec (concat
-                       (remove nil?
-                               [(when (> row-pixels width) (str "crop=" width ":" height ":0:0"))
-                                (when y-invert? "vflip")])
-                       (logic/annotation-filters annotations width height)))
-        args (vec (concat ["-v" "error" "-y" "-f" "rawvideo" "-pix_fmt" fmt
-                           "-s" (str row-pixels "x" height) "-i" "pipe:0"]
-                          (when (seq filters) ["-vf" (s/join "," filters)])
-                          ["-frames:v" "1" out-path]))
-        [err rc] (ec.sys/cmd "ffmpeg" args {:stdin raw})]
+  "Composite annotations onto captured BGRA pixels and write lossless PNG to out-path."
+  [{:keys [raw width height]} annotations out-path]
+  (let [draw-args (logic/magick-annotation-args annotations width height)
+        args (vec (concat ["-size" (str width "x" height) "-depth" "8" "bgra:-"]
+                          draw-args
+                          ["-depth" "8" (str "png:" out-path)]))
+        [err rc] (ec.sys/cmd "magick" args {:stdin raw})]
     (when-not (zero? rc)
       (throw (str "PNG encode failed: " err)))
     out-path))
 
-;; ---- Native Wayland Preview & Annotation Overlay (replaces satty) ----
-
-(def toolbar-w 620)
-(def toolbar-h 32)
+;; ---- Native Wayland Preview & Annotation Overlay ----
 
 (defn- render-toolbar! [c]
   (let [{:keys [tool color-idx items toolbar-fb toolbar-layer canvas]} @c
         [cw ch] canvas
-        fb (or toolbar-fb (ec.gfx/create toolbar-w toolbar-h))
-        col (nth logic/palette color-idx)
-        t-label (case tool :rect "RECT" :highlight "HIGHLIGHT" :redact "REDACT" "RECT")
-        txt (str "[" t-label "]  R:Rect H:Hi B:Redact  1-4:" (:name col)
-                 "  ^Z:Undo(" (count items) ")  ^C:Copy  Enter:Save  Esc")]
-    (ec.gfx/fill-rect fb 0 0 toolbar-w toolbar-h 0xff0a1512)
-    ;; Outer 1px border
-    (ec.gfx/fill-rect fb 0 0 toolbar-w 1 0xff344c42)
-    (ec.gfx/fill-rect fb 0 (- toolbar-h 1) toolbar-w 1 0xff344c42)
-    (ec.gfx/fill-rect fb 0 0 1 toolbar-h 0xff344c42)
-    (ec.gfx/fill-rect fb (- toolbar-w 1) 0 1 toolbar-h 0xff344c42)
-    ;; Color swatch
-    (ec.gfx/fill-rect fb 10 8 14 16 (:argb col))
-    ;; Text
-    (ec.gfx/draw-text-aa fb 32 9 txt 0xffdae5df "mono" 12)
-    (let [buf (upload-fb-buffer! c fb toolbar-w toolbar-h)
-          tx (quot (- cw toolbar-w) 2)
-          ty (- ch toolbar-h 12)]
-      (swap! c assoc :toolbar-fb fb)
-      (place-rect! c toolbar-layer buf tx ty toolbar-w toolbar-h))))
+        w logic/toolbar-w
+        h logic/toolbar-h
+        fb (or toolbar-fb (ec.gfx/create w h))
+        next-n (logic/next-stamp-number items)]
+    ;; Pill background + subtle border
+    (ec.gfx/fill-rect fb 0 0 w h 0xff0a1512)
+    (ec.gfx/rounded-rect fb 0 0 w h 10 0xff16231e 0 0 0 0 w h)
+    (ec.gfx/fill-rect fb 0 0 w 1 0xff344c42)
+    (ec.gfx/fill-rect fb 0 (- h 1) w 1 0xff344c42)
+    (ec.gfx/fill-rect fb 0 0 1 h 0xff344c42)
+    (ec.gfx/fill-rect fb (- w 1) 0 1 h 0xff344c42)
+    ;; Dividers
+    (ec.gfx/fill-rect fb 382 9 1 26 0xff344c42)
+    (ec.gfx/fill-rect fb 514 9 1 26 0xff344c42)
+    (doseq [btn logic/toolbar-buttons]
+      (let [{:keys [kind x y] bw :w bh :h} btn]
+        (case kind
+          :tool
+          (let [active? (= tool (:tool btn))
+                bg (if active? 0xffb9d65b 0xff22332c)
+                fg (if active? 0xff1b2b00 0xffdae5df)
+                lbl (if (= :stamp (:tool btn)) (str "N #" next-n) (:label btn))]
+            (ec.gfx/rounded-rect fb x y bw bh 6 bg 0 0 0 0 w h)
+            (ec.gfx/draw-text-aa fb (+ x 8) (+ y 8) lbl fg "mono" 12))
 
-(defn- ensure-pool-layers! [c needed]
-  (let [have (count (:ann-layers @c))]
+          :color
+          (let [idx (:idx btn)
+                col (nth logic/palette idx)
+                cx (+ x 12) cy (+ y 12)]
+            (when (= idx color-idx)
+              (ec.gfx/draw-circle fb cx cy 11 0xffffffff))
+            (ec.gfx/draw-circle fb cx cy 8 (:argb col)))
+
+          :action
+          (let [act (:action btn)
+                bg (cond (= act :save) 0xffb9d65b
+                         (= act :copy) 0xff344c42
+                         :else 0xff22332c)
+                fg (if (= act :save) 0xff1b2b00 0xffdae5df)
+                lbl (if (and (= act :undo) (pos? (count items)))
+                      (str "^Z " (count items))
+                      (:label btn))]
+            (ec.gfx/rounded-rect fb x y bw bh 6 bg 0 0 0 0 w h)
+            (ec.gfx/draw-text-aa fb (+ x 9) (+ y 8) lbl fg "mono" 12))
+
+          nil)))
+    (let [buf (upload-fb-buffer! c fb w h)
+          tr (logic/toolbar-rect cw ch)]
+      (swap! c assoc :toolbar-fb fb)
+      (place-rect! c toolbar-layer buf (:x tr) (:y tr) w h))))
+
+(defn- ensure-drag-layers! [c needed]
+  (let [have (count (:drag-layers @c))]
     (when (> needed have)
       (let [parent (:surface @c)
             extra (vec (repeatedly (- needed have) #(make-rect-layer! c parent)))]
-        (swap! c update :ann-layers into extra)))))
+        (swap! c update :drag-layers into extra)))))
 
-(defn- draw-annotations! [c]
-  (let [{:keys [canvas img-rect img-buf img-layer items anchor current tool color-idx
-                surface vp dim-buf color-bufs hl-bufs redact-buf]} @c
+(defn- rebuild-preview-buffer! [c capture]
+  (let [{:keys [items img-rect]} @c
+        {:keys [width height stride format]} capture
+        mapped (mapv #(logic/map-item-to-image % (:w img-rect) (:h img-rect) width height) items)
+        baked (bake-bgra! capture mapped)
+        buf (upload-raw-buffer! c baked width height stride format)]
+    (swap! c assoc :img-buf buf :needs-bake? false)))
+
+(defn- draw-annotate! [c capture]
+  (when (:needs-bake? @c)
+    (rebuild-preview-buffer! c capture))
+  (let [{:keys [canvas img-rect img-buf img-layer frame-layers anchor current tool color-idx
+                surface vp dim-buf frame-buf color-bufs hl-bufs blur-buf]} @c
         [cw ch] canvas
         {:keys [x y w h]} img-rect
-        preview-item (when (and anchor current)
-                       (let [box (logic/normalize-box anchor current w h)]
-                         (when (logic/valid-box? box)
-                           (assoc box :tool tool :color-idx color-idx))))
-        all-items (if preview-item (conj items preview-item) items)
-        ;; Each rect needs 4 layers; highlight/redact needs 1 layer
-        rects (reduce (fn [acc item]
-                        (let [ix (+ x (:x item)) iy (+ y (:y item))
-                              iw (:w item) ih (:h item)
-                              ci (:color-idx item)]
-                          (case (:tool item)
-                            :highlight (conj acc [(nth hl-bufs ci) ix iy iw ih])
-                            :redact    (conj acc [redact-buf ix iy iw ih])
-                            (let [buf (nth color-bufs ci) bw 2]
-                              (into acc [[buf ix iy iw bw]
-                                         [buf ix (- (+ iy ih) bw) iw bw]
-                                         [buf ix iy bw ih]
-                                         [buf (- (+ ix iw) bw) iy bw ih]])))))
-                      [] all-items)]
-    (ensure-pool-layers! c (count rects))
-    (let [layers (:ann-layers @c)]
+        ;; Live 120fps drag rubber-band preview (zero magick during drag!)
+        drag-rects
+        (if (and anchor current)
+          (case tool
+            :arrow
+            (let [pts (logic/arrow-preview-dots anchor current 16)
+                  buf (nth color-bufs color-idx)]
+              (mapv (fn [[px py]] [buf (+ x px -2) (+ y py -2) 5 5]) pts))
+
+            :highlight
+            (let [b (logic/normalize-box anchor current w h)]
+              (if (logic/valid-box? b)
+                [[(nth hl-bufs color-idx) (+ x (:x b)) (+ y (:y b)) (:w b) (:h b)]]
+                []))
+
+            :blur
+            (let [b (logic/normalize-box anchor current w h)]
+              (if (logic/valid-box? b)
+                [[blur-buf (+ x (:x b)) (+ y (:y b)) (:w b) (:h b)]]
+                []))
+
+            :rect
+            (let [b (logic/normalize-box anchor current w h)
+                  buf (nth color-bufs color-idx) bw 2]
+              (if (logic/valid-box? b)
+                (let [rx (+ x (:x b)) ry (+ y (:y b)) rw (:w b) rh (:h b)]
+                  [[buf rx ry rw bw]
+                   [buf rx (- (+ ry rh) bw) rw bw]
+                   [buf rx ry bw rh]
+                   [buf (- (+ rx rw) bw) ry bw rh]])
+                []))
+
+            [])
+          [])]
+    (ensure-drag-layers! c (count drag-rects))
+    (let [layers (:drag-layers @c)]
       (send! c vp 2 [cw ch])
       (send! c surface 1 [dim-buf 0 0])
       (send! c surface 2 [0 0 cw ch])
+      ;; Subtle 1px frame around the previewed image
+      (place-rect! c (nth frame-layers 0) frame-buf (- x 1) (- y 1) (+ w 2) 1)
+      (place-rect! c (nth frame-layers 1) frame-buf (- x 1) (+ y h) (+ w 2) 1)
+      (place-rect! c (nth frame-layers 2) frame-buf (- x 1) y 1 h)
+      (place-rect! c (nth frame-layers 3) frame-buf (+ x w) y 1 h)
+      ;; Preview image (with all committed annotations baked in WYSIWYG)
       (place-rect! c img-layer img-buf x y w h)
+      ;; Active drag overlay
       (doseq [i (range (count layers))]
-        (if (< i (count rects))
-          (let [[buf rx ry rw rh] (nth rects i)]
+        (if (< i (count drag-rects))
+          (let [[buf rx ry rw rh] (nth drag-rects i)]
             (place-rect! c (nth layers i) buf rx ry rw rh))
           (place-rect! c (nth layers i) 0 0 0 0 0)))
       (render-toolbar! c)
@@ -510,7 +605,7 @@
       (swap! c assoc :dirty false :last-draw (ec.core.time/monotonic)))))
 
 (defn annotate!
-  "Display captured image in a fullscreen Wayland overlay with live annotation.
+  "Display captured BGRA image in a fullscreen Wayland overlay with live annotation.
    Returns {:action :copy|:save :annotations [...]} or nil if cancelled."
   [{:keys [raw width height stride format] :as capture}]
   (let [c (connect-wl!)]
@@ -531,7 +626,8 @@
         (swap! c merge {:compositor compositor :wl-shm shm :sub sub :shell shell :seat seat
                         :surface surface :layer layer :viewporter vp :vp viewport
                         :cursor-mgr cursor-mgr :last-draw 0
-                        :tool :rect :color-idx 0 :items [] :ann-layers [] :ctrl? false})
+                        :tool :arrow :color-idx 0 :items [] :drag-layers []
+                        :ctrl? false :needs-bake? false})
         (send! c compositor 0 [surface])
         (send! c shell 0 (into [layer surface 0 3] (ec.wl/pack-str "cloncher-annotate")))
         (send! c layer 1 [15])
@@ -539,125 +635,164 @@
         (send! c layer 2 [-1])
         (send! c layer 4 [1])
         (send! c vp 1 [viewport surface])
-        (let [dim-buf (raw-1x1-buffer! c "\u0000\u0000\u0000\u0070") ;; dark backdrop
-              redact-buf (opaque-1x1-buffer! c 0xff0a1512)
+        (let [dim-buf (raw-1x1-buffer! c "\u0000\u0000\u0000\u0070")
+              frame-buf (opaque-1x1-buffer! c 0xff344c42)
+              blur-buf (raw-1x1-buffer! c "\u0018\u0020\u0018\u0068")
               color-bufs (mapv #(opaque-1x1-buffer! c (:argb %)) logic/palette)
               hl-bufs (mapv #(raw-1x1-buffer! c (:hl %)) logic/palette)
               img-buf (upload-raw-buffer! c raw width height stride format)
+              frame-layers (vec (repeatedly 4 #(make-rect-layer! c surface)))
               img-layer (make-rect-layer! c surface)
               toolbar-layer (make-rect-layer! c surface)]
-          (swap! c merge {:dim-buf dim-buf :redact-buf redact-buf
+          (swap! c merge {:dim-buf dim-buf :frame-buf frame-buf :blur-buf blur-buf
                           :color-bufs color-bufs :hl-bufs hl-bufs
-                          :img-buf img-buf :img-layer img-layer
-                          :toolbar-layer toolbar-layer}))
+                          :img-buf img-buf :frame-layers frame-layers
+                          :img-layer img-layer :toolbar-layer toolbar-layer}))
         (send! c surface 6 [])
-        (loop []
-          (let [st @c]
-            (cond
-              (:done st) (:result st)
-              (:closed? st) nil
-              :else
-              (do
-                (when (and (:canvas st) (:dirty st)
-                           (>= (- (ec.core.time/monotonic) (:last-draw st)) 8))
-                  (draw-annotations! c))
-                (when-let [msgs (pump-once! c 16)]
-                  (doseq [{:keys [obj op words]} msgs]
-                    (let [st @c]
-                      (cond
-                        (and (= obj 1) (zero? op))
-                        (throw (str "Wayland error: " (:str (ec.wl/unpack-str words 2))))
+        (let [finish! (fn [action]
+                        (let [st @c
+                              {:keys [w h]} (:img-rect st)
+                              mapped (mapv #(logic/map-item-to-image % w h width height) (:items st))]
+                          (swap! c assoc :done true :result {:action action :annotations mapped})))
+              undo! (fn []
+                      (swap! c (fn [s]
+                                 (if (seq (:items s))
+                                   (assoc s :items (pop (:items s)) :anchor nil :needs-bake? true :dirty true)
+                                   (assoc s :anchor nil :dirty true)))))]
+          (loop []
+            (let [st @c]
+              (cond
+                (:done st) (:result st)
+                (:closed? st) nil
+                :else
+                (do
+                  (when (and (:canvas st) (:dirty st)
+                             (>= (- (ec.core.time/monotonic) (:last-draw st)) 8))
+                    (draw-annotate! c capture))
+                  (when-let [msgs (pump-once! c 16)]
+                    (doseq [{:keys [obj op words]} msgs]
+                      (let [st @c]
+                        (cond
+                          (and (= obj 1) (zero? op))
+                          (throw (str "Wayland error: " (:str (ec.wl/unpack-str words 2))))
 
-                        (= obj (:layer st))
-                        (if (= op 1)
-                          (swap! c assoc :closed? true)
-                          (let [[serial w h] words
-                                rect (logic/fit-image width height w h)]
-                            (send! c obj 6 [serial])
-                            (swap! c assoc :canvas [w h] :img-rect rect :dirty true)))
+                          (= obj (:layer st))
+                          (if (= op 1)
+                            (swap! c assoc :closed? true)
+                            (let [[serial w h] words
+                                  rect (logic/fit-image width height w h)]
+                              (send! c obj 6 [serial])
+                              (swap! c assoc :canvas [w h] :img-rect rect :dirty true)))
 
-                        (and (= obj (:seat st)) (zero? op))
-                        (do (when (and (pos? (bit-and (first words) 2)) (not (:keyboard st)))
-                              (let [id (allocate! c)]
-                                (send! c obj 1 [id])
-                                (swap! c assoc :keyboard id)))
-                            (when (and (pos? (bit-and (first words) 1)) (not (:pointer st)))
-                              (let [id (allocate! c)]
-                                (send! c obj 0 [id])
-                                (swap! c assoc :pointer id)
-                                (when-let [cm (:cursor-mgr st)]
-                                  (let [cd (allocate! c)]
-                                    (send! c cm 1 [cd id])
-                                    (swap! c assoc :cursor-dev cd))))))
+                          (and (= obj (:seat st)) (zero? op))
+                          (do (when (and (pos? (bit-and (first words) 2)) (not (:keyboard st)))
+                                (let [id (allocate! c)]
+                                  (send! c obj 1 [id])
+                                  (swap! c assoc :keyboard id)))
+                              (when (and (pos? (bit-and (first words) 1)) (not (:pointer st)))
+                                (let [id (allocate! c)]
+                                  (send! c obj 0 [id])
+                                  (swap! c assoc :pointer id)
+                                  (when-let [cm (:cursor-mgr st)]
+                                    (let [cd (allocate! c)]
+                                      (send! c cm 1 [cd id])
+                                      (swap! c assoc :cursor-dev cd))))))
 
-                        (and (= obj (:keyboard st)) (= op 4)) ;; modifiers
-                        (let [mods (bit-or (nth words 1) (nth words 2))]
-                          (swap! c assoc :ctrl? (pos? (bit-and mods 4))))
+                          (and (= obj (:keyboard st)) (= op 4))
+                          (let [mods (bit-or (nth words 1) (nth words 2))]
+                            (swap! c assoc :ctrl? (pos? (bit-and mods 4))))
 
-                        (and (= obj (:keyboard st)) (= op 3)) ;; key
-                        (let [code (nth words 2) down (nth words 3) ctrl? (:ctrl? st)
-                              finish! (fn [action]
-                                        (let [{:keys [w h]} (:img-rect st)
-                                              mapped (mapv (fn [it]
-                                                             (let [b (logic/display->image-box it w h width height)]
-                                                               (assoc b :tool (:tool it)
-                                                                        :color (:hex (nth logic/palette (:color-idx it))))))
-                                                           (:items st))]
-                                          (swap! c assoc :done true :result {:action action :annotations mapped})))]
-                          (when (= 1 down)
-                            (cond
-                              (= code 1)  (swap! c assoc :done true :result nil)               ;; Escape
-                              (= code 28) (finish! :save)                                      ;; Enter
-                              (and ctrl? (= code 46)) (finish! :copy)                          ;; Ctrl+C
-                              (and ctrl? (= code 31)) (finish! :save)                          ;; Ctrl+S
-                              (or (and ctrl? (= code 44)) (= code 22))                         ;; Ctrl+Z or U
-                              (swap! c (fn [s] (assoc s :items (if (seq (:items s)) (pop (:items s)) []) :dirty true)))
-                              (= code 19) (swap! c assoc :tool :rect :dirty true)              ;; R
-                              (= code 35) (swap! c assoc :tool :highlight :dirty true)         ;; H
-                              (= code 48) (swap! c assoc :tool :redact :dirty true)            ;; B
-                              (= code 2)  (swap! c assoc :color-idx 0 :dirty true)             ;; 1 Red
-                              (= code 3)  (swap! c assoc :color-idx 1 :dirty true)             ;; 2 Green
-                              (= code 4)  (swap! c assoc :color-idx 2 :dirty true)             ;; 3 Yellow
-                              (= code 5)  (swap! c assoc :color-idx 3 :dirty true)             ;; 4 Blue
-                              :else nil)))
+                          (and (= obj (:keyboard st)) (= op 3))
+                          (let [code (nth words 2) down (nth words 3) ctrl? (:ctrl? st)]
+                            (when (= 1 down)
+                              (cond
+                                (= code 1)  (swap! c assoc :done true :result nil)               ;; Escape
+                                (= code 28) (finish! :save)                                      ;; Enter
+                                (and ctrl? (= code 46)) (finish! :copy)                          ;; Ctrl+C
+                                (and ctrl? (= code 31)) (finish! :save)                          ;; Ctrl+S
+                                (or (and ctrl? (= code 44)) (= code 22)) (undo!)                 ;; Ctrl+Z / U
+                                (= code 30) (swap! c assoc :tool :arrow :dirty true)             ;; A
+                                (= code 19) (swap! c assoc :tool :rect :dirty true)              ;; R
+                                (= code 49) (swap! c assoc :tool :stamp :dirty true)             ;; N
+                                (= code 35) (swap! c assoc :tool :highlight :dirty true)         ;; H
+                                (= code 48) (swap! c assoc :tool :blur :dirty true)              ;; B
+                                (= code 2)  (swap! c assoc :color-idx 0 :dirty true)             ;; 1 Red
+                                (= code 3)  (swap! c assoc :color-idx 1 :dirty true)             ;; 2 Green
+                                (= code 4)  (swap! c assoc :color-idx 2 :dirty true)             ;; 3 Yellow
+                                (= code 5)  (swap! c assoc :color-idx 3 :dirty true)             ;; 4 Blue
+                                :else nil)))
 
-                        (= obj (:pointer st))
-                        (let [{:keys [x y w h]} (or (:img-rect st) {:x 0 :y 0 :w 1 :h 1})]
-                          (case op
-                            0 (let [serial (first words)
-                                    px (quot (signed (nth words 2)) 256)
-                                    py (quot (signed (nth words 3)) 256)]
-                                (when-let [cd (:cursor-dev st)]
-                                  (send! c cd 1 [serial 9]))
-                                (swap! c assoc :current [(- px x) (- py y)]))
-                            2 (let [px (quot (signed (nth words 1)) 256)
-                                    py (quot (signed (nth words 2)) 256)]
-                                (swap! c assoc :current [(- px x) (- py y)] :dirty (boolean (:anchor st))))
-                            3 (let [btn (nth words 2) down (nth words 3)]
-                                (cond
-                                  (and (= btn 273) (= down 1))
-                                  (swap! c (fn [s] (assoc s :items (if (seq (:items s)) (pop (:items s)) [])
-                                                            :anchor nil :dirty true)))
+                          (= obj (:pointer st))
+                          (let [{:keys [x y w h]} (or (:img-rect st) {:x 0 :y 0 :w 1 :h 1})
+                                [cw ch] (or (:canvas st) [1 1])]
+                            (case op
+                              0 (let [serial (first words)
+                                      px (quot (signed (nth words 2)) 256)
+                                      py (quot (signed (nth words 3)) 256)]
+                                  (when-let [cd (:cursor-dev st)]
+                                    (send! c cd 1 [serial 1])) ;; 1 = default arrow pointer
+                                  (swap! c assoc :raw-ptr [px py] :current [(- px x) (- py y)]))
+                              2 (let [px (quot (signed (nth words 1)) 256)
+                                      py (quot (signed (nth words 2)) 256)]
+                                  (swap! c assoc :raw-ptr [px py] :current [(- px x) (- py y)]
+                                         :dirty (boolean (:anchor st))))
+                              3 (let [btn (nth words 2) down (nth words 3)
+                                      [px py] (or (:raw-ptr st) [0 0])
+                                      [rx ry] (or (:current st) [0 0])]
+                                  (cond
+                                    (and (= btn 273) (= down 1)) (undo!)
 
-                                  (and (= btn 272) (= down 1))
-                                  (swap! c assoc :anchor (or (:current st) [0 0]) :dirty true)
+                                    (and (= btn 272) (= down 1))
+                                    (if-let [hit (logic/toolbar-hit px py cw ch)]
+                                      (case (:kind hit)
+                                        :tool   (swap! c assoc :tool (:tool hit) :dirty true)
+                                        :color  (swap! c assoc :color-idx (:idx hit) :dirty true)
+                                        :action (case (:action hit)
+                                                  :undo   (undo!)
+                                                  :copy   (finish! :copy)
+                                                  :save   (finish! :save)
+                                                  :cancel (swap! c assoc :done true :result nil)
+                                                  nil)
+                                        nil)
+                                      (if (= :stamp (:tool st))
+                                        ;; Single-click auto-increment stamp inside image bounds
+                                        (when (and (>= rx 0) (<= rx w) (>= ry 0) (<= ry h))
+                                          (swap! c (fn [s]
+                                                     (let [n (logic/next-stamp-number (:items s))]
+                                                       (assoc s :items (conj (:items s)
+                                                                             {:tool :stamp :x rx :y ry
+                                                                              :n n :color-idx (:color-idx s)})
+                                                                :needs-bake? true :dirty true)))))
+                                        (swap! c assoc :anchor [rx ry] :dirty true)))
 
-                                  (and (= btn 272) (zero? down) (:anchor st))
-                                  (let [box (logic/normalize-box (:anchor st) (or (:current st) (:anchor st)) w h)]
-                                    (swap! c (fn [s]
-                                               (assoc s :anchor nil :dirty true
-                                                        :items (if (logic/valid-box? box)
-                                                                 (conj (:items s) (assoc box :tool (:tool s)
-                                                                                           :color-idx (:color-idx s)))
-                                                                 (:items s))))))))
-                            nil))
+                                    (and (= btn 272) (zero? down) (:anchor st))
+                                    (let [a (:anchor st) cur [rx ry]]
+                                      (if (= :arrow (:tool st))
+                                        (swap! c (fn [s]
+                                                   (if (logic/valid-arrow? a cur)
+                                                     (assoc s :anchor nil
+                                                              :items (conj (:items s)
+                                                                           {:tool :arrow :from a :to cur
+                                                                            :color-idx (:color-idx s)})
+                                                              :needs-bake? true :dirty true)
+                                                     (assoc s :anchor nil :dirty true))))
+                                        (let [box (logic/normalize-box a cur w h)]
+                                          (swap! c (fn [s]
+                                                     (if (logic/valid-box? box)
+                                                       (assoc s :anchor nil
+                                                                :items (conj (:items s)
+                                                                             (assoc box :tool (:tool s)
+                                                                                        :color-idx (:color-idx s)))
+                                                                :needs-bake? true :dirty true)
+                                                       (assoc s :anchor nil :dirty true)))))))))
+                              nil))
 
-                        :else nil))))
-                (recur))))))
+                          :else nil))))
+                  (recur)))))))
       (finally
         (ec.wl/close-client (:fd @c))))))
 
-;; ---- Window capture & post-capture actions ----
+;; ---- Window capture & post-capture delivery ----
 
 (defn- capture-window-raw! []
   (let [tmp (str (or (ec.sys/env "XDG_RUNTIME_DIR") "/tmp")

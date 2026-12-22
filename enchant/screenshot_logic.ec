@@ -1,7 +1,7 @@
 (ns screenshot-logic (:require [ec.str :as s]))
 
-;; Pure geometry, SHM format mapping, annotation filter generation,
-;; and CLI parsing for native Enchant screenshots.
+;; Pure geometry, SHM format mapping, arrow/stamp/blur rendering args,
+;; toolbar layout/hit-testing, and CLI parsing for native Enchant screenshots.
 
 (def shm-formats
   {0 "bgra"           ;; WL_SHM_FORMAT_ARGB8888
@@ -14,6 +14,41 @@
    {:key :green  :name "Green"  :hex "#b9d65b" :argb 0xffb9d65b :hl "\u0024\u0055\u004a\u0066"}
    {:key :yellow :name "Yellow" :hex "#f1fa8c" :argb 0xfff1fa8c :hl "\u0038\u0064\u0060\u0066"}
    {:key :blue   :name "Blue"   :hex "#8be9fd" :argb 0xff8be9fd :hl "\u0065\u005d\u0037\u0066"}])
+
+(def toolbar-w 760)
+(def toolbar-h 44)
+
+;; Clickable toolbar buttons in local toolbar coordinates [0..toolbar-w, 0..toolbar-h]
+(def toolbar-buttons
+  [{:id :tool-arrow     :kind :tool   :tool :arrow     :label "A Arrow"  :x 10  :y 7 :w 78 :h 30}
+   {:id :tool-rect      :kind :tool   :tool :rect      :label "R Rect"   :x 94  :y 7 :w 70 :h 30}
+   {:id :tool-stamp     :kind :tool   :tool :stamp     :label "N 123"    :x 170 :y 7 :w 66 :h 30}
+   {:id :tool-highlight :kind :tool   :tool :highlight :label "H Hi"     :x 242 :y 7 :w 58 :h 30}
+   {:id :tool-blur      :kind :tool   :tool :blur      :label "B Blur"   :x 306 :y 7 :w 68 :h 30}
+   {:id :color-0        :kind :color  :idx 0                             :x 392 :y 10 :w 24 :h 24}
+   {:id :color-1        :kind :color  :idx 1                             :x 422 :y 10 :w 24 :h 24}
+   {:id :color-2        :kind :color  :idx 2                             :x 452 :y 10 :w 24 :h 24}
+   {:id :color-3        :kind :color  :idx 3                             :x 482 :y 10 :w 24 :h 24}
+   {:id :act-undo       :kind :action :action :undo    :label "Undo"     :x 524 :y 7 :w 56 :h 30}
+   {:id :act-copy       :kind :action :action :copy    :label "Copy"     :x 586 :y 7 :w 58 :h 30}
+   {:id :act-save       :kind :action :action :save    :label "Save"     :x 650 :y 7 :w 58 :h 30}
+   {:id :act-cancel     :kind :action :action :cancel  :label "Esc"      :x 714 :y 7 :w 36 :h 30}])
+
+(defn toolbar-rect [cw ch]
+  {:x (quot (- cw toolbar-w) 2)
+   :y (- ch toolbar-h 14)
+   :w toolbar-w
+   :h toolbar-h})
+
+(defn toolbar-hit [px py cw ch]
+  (let [{:keys [x y w h]} (toolbar-rect cw ch)
+        lx (- px x)
+        ly (- py y)]
+    (when (and (>= lx 0) (< lx w) (>= ly 0) (< ly h))
+      (first (filter (fn [btn]
+                       (and (>= lx (:x btn)) (< lx (+ (:x btn) (:w btn)))
+                            (>= ly (:y btn)) (< ly (+ (:y btn) (:h btn)))))
+                     toolbar-buttons)))))
 
 (defn pix-fmt [wl-format]
   (get shm-formats wl-format))
@@ -33,6 +68,13 @@
 (defn valid-box? [{:keys [w h]}]
   (and (integer? w) (integer? h) (>= w 4) (>= h 4)))
 
+(defn valid-arrow? [[x1 y1] [x2 y2]]
+  (let [dx (- x2 x1) dy (- y2 y1)]
+    (>= (+ (* dx dx) (* dy dy)) 64)))
+
+(defn next-stamp-number [items]
+  (inc (count (filter #(= :stamp (:tool %)) items))))
+
 (defn format-slurp [{:keys [x y w h]}]
   (str x "," y " " w "x" h))
 
@@ -45,16 +87,21 @@
    (img-w, img-h) inside a logical canvas (cw, ch) with margin and bottom toolbar."
   [img-w img-h cw ch]
   (let [pad 24
-        bar 56
+        bar 72
         avail-w (max 64 (- cw (* 2 pad)))
         avail-h (max 64 (- ch pad bar))
-        ;; Never upscale small captures more than 2x so they stay crisp.
         scale (min 2.0 (safe-ratio avail-w img-w) (safe-ratio avail-h img-h))
         dw (max 1 (int (+ 0.5 (* img-w scale))))
         dh (max 1 (int (+ 0.5 (* img-h scale))))
         dx (quot (- cw dw) 2)
         dy (+ pad (quot (- avail-h dh) 2))]
     {:x dx :y dy :w dw :h dh}))
+
+(defn display->image-pt [[x y] disp-w disp-h img-w img-h]
+  (let [sx (safe-ratio img-w disp-w)
+        sy (safe-ratio img-h disp-h)]
+    [(max 0 (min img-w (int (+ 0.5 (* x sx)))))
+     (max 0 (min img-h (int (+ 0.5 (* y sy)))))]))
 
 (defn display->image-box
   "Map a logical box relative to the displayed image rect back to image pixels."
@@ -67,16 +114,111 @@
         ih (max 1 (min (- img-h iy) (int (+ 0.5 (* h sy)))))]
     {:x ix :y iy :w iw :h ih}))
 
-(defn annotation-filters
-  "Build ffmpeg drawbox filter strings for a list of annotations in image pixels."
+(defn map-item-to-image
+  "Map a display-space annotation item into image pixel coordinates."
+  [item disp-w disp-h img-w img-h]
+  (let [color (:hex (nth palette (:color-idx item)))]
+    (case (:tool item)
+      :arrow
+      (let [[x1 y1] (display->image-pt (:from item) disp-w disp-h img-w img-h)
+            [x2 y2] (display->image-pt (:to item) disp-w disp-h img-w img-h)]
+        {:tool :arrow :color color :x1 x1 :y1 y1 :x2 x2 :y2 y2})
+
+      :stamp
+      (let [[ix iy] (display->image-pt [(:x item) (:y item)] disp-w disp-h img-w img-h)]
+        {:tool :stamp :color color :x ix :y iy :n (:n item)})
+
+      (assoc (display->image-box item disp-w disp-h img-w img-h)
+             :tool (:tool item) :color color))))
+
+(defn arrow-geometry
+  "Compute shaft end and arrowhead triangle vertices for an arrow from (x1,y1) to (x2,y2)."
+  [x1 y1 x2 y2 head-len head-w]
+  (let [dx (double (- x2 x1))
+        dy (double (- y2 y1))
+        dist (ec.math/sqrt (+ (* dx dx) (* dy dy)))]
+    (if (not= dist 0)
+      (let [ux (/ dx dist)
+            uy (/ dy dist)
+            px (- 0.0 uy)
+            py ux
+            hl (min (double head-len) (* dist 0.45))
+            hw (* hl (safe-ratio head-w head-len))
+            bx (- (double x2) (* ux hl))
+            by (- (double y2) (* uy hl))
+            lx (int (+ 0.5 (+ bx (* px hw))))
+            ly (int (+ 0.5 (+ by (* py hw))))
+            rx (int (+ 0.5 (- bx (* px hw))))
+            ry (int (+ 0.5 (- by (* py hw))))]
+        {:shaft-x2 (int (+ 0.5 bx))
+         :shaft-y2 (int (+ 0.5 by))
+         :tip [x2 y2] :left [lx ly] :right [rx ry]})
+      {:shaft-x2 x2 :shaft-y2 y2 :tip [x2 y2] :left [x2 y2] :right [x2 y2]})))
+
+(defn arrow-preview-dots
+  "Return N evenly spaced [x y] points along an arrow for 120fps subsurface drag preview."
+  [[x1 y1] [x2 y2] n]
+  (let [steps (max 2 n)]
+    (mapv (fn [i]
+            (let [t (safe-ratio i steps)]
+              [(int (+ 0.5 (+ x1 (* (- x2 x1) t))))
+               (int (+ 0.5 (+ y1 (* (- y2 y1) t))))]))
+          (range (inc steps)))))
+
+(defn magick-annotation-args
+  "Build ImageMagick CLI drawing/blur arguments for image-space annotations."
   [annotations img-w img-h]
-  (let [thick (max 2 (quot (max img-w img-h) 380))]
-    (mapv (fn [{:keys [tool color x y w h]}]
-            (case tool
-              :highlight (str "drawbox=x=" x ":y=" y ":w=" w ":h=" h ":color=" color "@0.38:t=fill")
-              :redact    (str "drawbox=x=" x ":y=" y ":w=" w ":h=" h ":color=#0a1512:t=fill")
-              (str "drawbox=x=" x ":y=" y ":w=" w ":h=" h ":color=" color ":t=" thick)))
-          annotations)))
+  (let [dim (max img-w img-h)
+        thick (max 3 (quot dim 360))
+        head-len (max 14 (quot dim 60))
+        head-w (max 7 (quot dim 120))
+        stamp-r (max 14 (quot dim 75))
+        stamp-pt (max 16 (int (+ 0.5 (* stamp-r 1.2))))]
+    (reduce
+      (fn [acc item]
+        (case (:tool item)
+          :rect
+          (let [{:keys [x y w h color]} item]
+            (into acc ["-fill" "none" "-stroke" color "-strokewidth" (str thick)
+                       "-draw" (str "rectangle " x "," y " " (+ x w) "," (+ y h))]))
+
+          :highlight
+          (let [{:keys [x y w h color]} item]
+            (into acc ["-fill" (str color "60") "-stroke" "none"
+                       "-draw" (str "rectangle " x "," y " " (+ x w) "," (+ y h))]))
+
+          :blur
+          (let [{:keys [x y w h]} item]
+            (into acc ["-region" (str w "x" h "+" x "+" y)
+                       "-blur" "0x12"
+                       "+region"]))
+
+          :arrow
+          (let [{:keys [x1 y1 x2 y2 color]} item
+                {:keys [shaft-x2 shaft-y2 tip left right]}
+                (arrow-geometry x1 y1 x2 y2 head-len head-w)]
+            (into acc ["-fill" color "-stroke" color "-strokewidth" (str thick)
+                       "-draw" (str "stroke-linecap round line " x1 "," y1 " " shaft-x2 "," shaft-y2)
+                       "-stroke" "none"
+                       "-draw" (str "polygon " (first tip) "," (second tip) " "
+                                    (first left) "," (second left) " "
+                                    (first right) "," (second right))]))
+
+          :stamp
+          (let [{:keys [x y n color]} item
+                label (str n)
+                digits (count label)
+                tx (max 0 (- x (int (+ 0.5 (* stamp-pt (if (= 1 digits) 0.33 0.64))))))
+                ty (max 0 (- y (int (+ 0.5 (* stamp-pt 0.58)))))
+                text-color (if (= color "#f1fa8c") "#0a1512" "#ffffff")]
+            (into acc ["-fill" color "-stroke" "#ffffff" "-strokewidth" (str (max 2 (quot thick 2)))
+                       "-draw" (str "circle " x "," y " " x "," (- y stamp-r))
+                       "-fill" text-color "-stroke" "none"
+                       "-font" "DejaVu-Sans-Bold" "-pointsize" (str stamp-pt)
+                       "-gravity" "NorthWest" "-annotate" (str "+" tx "+" ty) label]))
+
+          acc))
+      [] annotations)))
 
 (defn select-output [outputs preferred-name]
   (or (when (seq preferred-name)
