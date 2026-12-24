@@ -156,14 +156,38 @@
     (when entry
       (when-let [raw (decrypt-file key (entry-path id))]
         (let [mime (or (:mime entry) "text/plain;charset=utf-8")
+              now (ec.core.time/system-time :second)
+              promoted (logic/promote-entry entries id now)
               ;; Detach wl-copy via setsid so it stays alive to serve paste requests
               tmp (str (runtime-dir) "/cloncher-paste-" (ec.core.time/monotonic-time :nanosecond))]
+          (save-index! key promoted)
           (ec.io.files/write tmp raw)
           (ec.sys/cmd "chmod" ["600" tmp])
           (ec.sys/cmd "setsid" ["-f" "sh" "-c"
                                 "wl-copy --type \"$1\" < \"$2\" >/dev/null 2>&1; rm -f \"$2\""
                                 "sh" mime tmp])
           true)))))
+
+(defn- focused-window-info []
+  (try
+    (let [[out rc] (ec.sys/cmd "niri" ["msg" "--json" "focused-window"])]
+      (when (zero? rc)
+        (let [w (ec.data.json/decode out)
+              app-id (get w "app_id")
+              pid (get w "pid")
+              comm (when (integer? pid)
+                     (try (s/trim (slurp (str "/proc/" pid "/comm"))) (catch _ nil)))]
+          [app-id comm])))
+    (catch _ [nil nil])))
+
+(defn- paste-entry! [id]
+  (when (copy-entry! id)
+    (when (ec.sys/find-exec "wtype")
+      ;; Give the launcher overlay time to close and return focus to the target window.
+      (ec.sys/sleep-ms 150)
+      (let [[app-id comm] (or (focused-window-info) [nil nil])]
+        (ec.sys/cmd "wtype" (logic/paste-keys app-id comm))))
+    true))
 
 (defn- preview-entry [id]
   (let [key-id (str "clipboard:" id)
@@ -246,6 +270,9 @@
         "copy"
         (if (and (seq arg) (copy-entry! arg)) 0 1)
 
+        "paste"
+        (if (and (seq arg) (paste-entry! arg)) 0 1)
+
         "delete"
         (do (when (seq arg) (delete-entry! arg)) 0)
 
@@ -265,7 +292,7 @@
             (println (if up? "Clipboard watcher is active" "Clipboard watcher is off")))
           0)
 
-        (do (println "Usage: clipboard [list|capture|copy ID|delete ID|clear|ensure-watch|watch|status]")
+        (do (println "Usage: clipboard [list|capture|copy ID|paste ID|preview ID|delete ID|clear|ensure-watch|watch|status]")
             2)))
     (catch e
       (println (str "clipboard: " e))

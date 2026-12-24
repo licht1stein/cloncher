@@ -546,11 +546,11 @@
           [{:icon "󰨸" :label "Clipboard history is empty"
             :subtitle "watcher is active — copy something" :action nil}]
           (conj (mapv (fn [{:keys [id mime preview age]}]
-                        (assoc (row (or (text preview) "(empty)") [cb "copy" id])
+                        (assoc (row (or (text preview) "(empty)") [cb "paste" id])
                                :icon (if (and (string? mime) (ec.str/starts-with? mime "image/")) "󰋩" "󰨸")
                                :subtitle (or (text age) "")
                                :preview (str "clipboard:" id)
-                               :hint "copy"
+                               :hint "paste"
                                :alt-action {:argv [cb "delete" id]}
                                :alt-hint "delete"
                                :alt-refresh :current))

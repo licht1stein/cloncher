@@ -85,6 +85,31 @@
 (defn remove-entry [entries id]
   (vec (remove #(= (:id %) id) entries)))
 
+(defn promote-entry
+  "Move entry `id` to the front of `entries` with updated `:time`, preserving length."
+  [entries id now-sec]
+  (if-let [hit (some #(when (= (:id %) id) %) entries)]
+    (into [(assoc hit :time now-sec)] (remove #(= (:id %) id) entries))
+    (vec entries)))
+
+(def terminals
+  #{"kitty" "foot" "footclient" "Alacritty" "alacritty" "org.wezfurlong.wezterm"
+    "wezterm-gui" "com.mitchellh.ghostty" "ghostty"})
+
+(defn paste-keys
+  "wtype key sequence for pasting into the focused window:
+   terminals take Ctrl+Shift+V, Emacs takes Shift+Insert, everything else Ctrl+V."
+  [app-id proc-name]
+  (cond
+    (or (contains? terminals app-id) (contains? terminals proc-name))
+    ["-M" "ctrl" "-M" "shift" "-k" "v" "-m" "shift" "-m" "ctrl"]
+
+    (or (= "emacs" app-id) (= "emacs" proc-name))
+    ["-M" "shift" "-k" "Insert" "-m" "shift"]
+
+    :else
+    ["-M" "ctrl" "-k" "v" "-m" "ctrl"]))
+
 (defn parse-args [args]
   (let [xs (vec args)
         cmd (or (first xs) "list")

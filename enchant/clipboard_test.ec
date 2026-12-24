@@ -35,6 +35,25 @@
   (assert (= ["b"] (:evicted r2)))
   (assert (= ["a"] (mapv :id (logic/remove-entry (:entries r2) "c")))))
 
+;; Promote selected entry to front of history & per-app paste key sequences
+(let [es [{:id "a" :time 10} {:id "b" :time 20} {:id "c" :time 30}]
+      p (logic/promote-entry es "c" 99)]
+  (assert (= ["c" "a" "b"] (mapv :id p)))
+  (assert (= 99 (:time (first p))))
+  (assert (= 3 (count p)))
+  (assert (= es (logic/promote-entry es "missing" 99))))
+
+(assert (= ["-M" "ctrl" "-M" "shift" "-k" "v" "-m" "shift" "-m" "ctrl"]
+           (logic/paste-keys "kitty" "kitty")))
+(assert (= ["-M" "ctrl" "-M" "shift" "-k" "v" "-m" "shift" "-m" "ctrl"]
+           (logic/paste-keys "pkg" "ghostty")))
+(assert (= ["-M" "shift" "-k" "Insert" "-m" "shift"]
+           (logic/paste-keys "emacs" "emacs")))
+(assert (= ["-M" "ctrl" "-k" "v" "-m" "ctrl"]
+           (logic/paste-keys "firefox" "firefox")))
+(assert (= ["-M" "ctrl" "-k" "v" "-m" "ctrl"]
+           (logic/paste-keys nil nil)))
+
 ;; CLI parsing
 (assert (= {:cmd "copy" :edn? false :arg "deadbeef"}
            (logic/parse-args ["copy" "deadbeef"])))
