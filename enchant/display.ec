@@ -23,12 +23,19 @@
       :else state)))
 
 (defn- preview-command [path]
-  (let [root (ec.sys/env "CLONCHER_ROOT")
-        installed (str root "/file-sample")
-        local (str root "/target/enchant/file-sample")]
-    (cond (ec.io.files/file? installed) [installed path]
-          (ec.io.files/file? local) [local path]
-          :else ["ec" "run" "-I" (str root "/enchant") (str root "/enchant/file_sample.ec") path])))
+  (let [root (ec.sys/env "CLONCHER_ROOT")]
+    (if (ec.str/starts-with? path "clipboard:")
+      (let [id (subs path 10)
+            installed (str root "/clipboard")
+            local (str root "/target/enchant/clipboard")]
+        (cond (ec.io.files/file? installed) [installed "preview" id]
+              (ec.io.files/file? local) [local "preview" id]
+              :else ["ec" "run" "-I" (str root "/enchant") (str root "/enchant/clipboard_main.ec") "preview" id]))
+      (let [installed (str root "/file-sample")
+            local (str root "/target/enchant/file-sample")]
+        (cond (ec.io.files/file? installed) [installed path]
+              (ec.io.files/file? local) [local path]
+              :else ["ec" "run" "-I" (str root "/enchant") (str root "/enchant/file_sample.ec") path])))))
 
 (defn- show-menu [msg]
   (let [opening (= "opening" (get msg 11))

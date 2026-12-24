@@ -1,4 +1,4 @@
-(ns clipboard (:require [clipboard-logic :as logic] [ec.str :as s]))
+(ns clipboard (:require [clipboard-logic :as logic] [file-preview :as fp] [ec.str :as s]))
 
 ;; Native Enchant encrypted clipboard history manager.
 ;; - Captures text & images via `wl-paste --watch` (self-healing supervisor loop)
@@ -165,6 +165,32 @@
                                 "sh" mime tmp])
           true)))))
 
+(defn- preview-entry [id]
+  (let [key-id (str "clipboard:" id)
+        key (master-key!)
+        entries (load-index key)
+        entry (some #(when (= (:id %) id) %) entries)]
+    (if-not entry
+      [key-id "Entry not found" [] []]
+      (if-let [raw (decrypt-file key (entry-path id))]
+        (let [mime (or (:mime entry) "text/plain")
+              sz (or (:size entry) (ec.data.bytes/size raw))
+              age (logic/format-age (ec.core.time/system-time :second) (:time entry))]
+          (if (logic/image-mime? mime)
+            (let [ext (or (second (s/split mime "/")) "png")
+                  tmp (str (runtime-dir) "/cloncher-clip-prev-" (ec.core.time/monotonic-time :nanosecond) "." ext)]
+              (try
+                (ec.io.files/write tmp raw)
+                (ec.sys/cmd "chmod" ["600" tmp])
+                (let [[_ _ lines image] (fp/sample tmp)]
+                  [key-id (str (s/upper-case ext) " · " (logic/human-bytes sz) " · " age)
+                   (or lines []) (or image [])])
+                (finally
+                  (ec.sys/cmd "rm" ["-f" tmp]))))
+            [key-id (str "text · " (logic/human-bytes sz) " · " age)
+             (fp/format-lines raw) []]))
+        [key-id "Could not decrypt entry" [] []]))))
+
 (defn- delete-entry! [id]
   (let [key (master-key!)
         entries (logic/remove-entry (load-index key) id)]
@@ -213,6 +239,9 @@
             (prn out)
             (doseq [e out] (println (str (:id e) "\t" (:age e) "\t" (:preview e)))))
           0)
+
+        "preview"
+        (do (println (ec.data.json/encode (if (seq arg) (preview-entry arg) ["" "No entry" [] []]))) 0)
 
         "copy"
         (if (and (seq arg) (copy-entry! arg)) 0 1)

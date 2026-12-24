@@ -548,6 +548,7 @@
                         (assoc (row (or (text preview) "(empty)") [cb "copy" id])
                                :icon (if (and (string? mime) (ec.str/starts-with? mime "image/")) "󰋩" "󰨸")
                                :subtitle (or (text age) "")
+                               :preview (str "clipboard:" id)
                                :hint "copy"
                                :alt-action {:argv [cb "delete" id]}
                                :alt-hint "delete"

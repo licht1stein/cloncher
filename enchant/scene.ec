@@ -94,7 +94,8 @@
             (when total [(text right (+ y 2) (- 632 right) 13 "terminal_foreground" total)]))))
 
 (defn preview-path [{:keys [mode message matches pos]}]
-  (when (= mode "files") (get-in message [10 (get matches pos)])))
+  (when (contains? #{"files" "clipboard"} mode)
+    (get-in message [10 (get matches pos)])))
 
 ;; Details and ranking use source indices; shortcuts use unscrolled match positions.
 (defn- row [{:keys [message matches pos codes jump progress live-count] :as state} [y commands hits] i]

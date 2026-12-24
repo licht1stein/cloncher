@@ -87,4 +87,15 @@
   (doseq [i [0 1 2 3]]
     (assert (find-text commands (str "item " i)))))
 
+;; Clipboard mode shows right-hand preview pane when entry has :preview
+(let [previews (assoc (vec (repeat 20 nil)) 1 "clipboard:abc123")
+      st (assoc picker :mode "clipboard"
+                :message (assoc (:message picker) 10 previews)
+                :sample ["clipboard:abc123" "text · 18 B · just now" ["hello clipboard"] []]
+                :line 0)
+      commands (checked st)]
+  (assert (= "clipboard:abc123" (scene/preview-path st)))
+  (assert (find-text commands "text · 18 B · just now"))
+  (assert (find-text commands "hello clipboard")))
+
 (println "scene tests passed")
