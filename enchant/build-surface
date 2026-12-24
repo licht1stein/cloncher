@@ -2,9 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p target/enchant
-ec build -I enchant -o target/enchant/file-sample enchant/file_sample.ec
-ec build -I enchant -o target/enchant/screenshot enchant/screenshot_main.ec
-ec build -I enchant -o target/enchant/record enchant/record_main.ec
-ec build -I enchant -o target/enchant/camera enchant/camera_main.ec
-ec build -I enchant -o target/enchant/clipboard enchant/clipboard_main.ec
-ec build -I enchant -o target/enchant/surface enchant/surface_main.ec
+for spec in "file-sample:enchant/file_sample.ec" "screenshot:enchant/screenshot_main.ec" "record:enchant/record_main.ec" "camera:enchant/camera_main.ec" "clipboard:enchant/clipboard_main.ec" "surface:enchant/surface_main.ec"; do
+  name=${spec%%:*}
+  src=${spec#*:}
+  ec build -I enchant -o "target/enchant/${name}.new" "$src"
+  mv -f "target/enchant/${name}.new" "target/enchant/${name}"
+done

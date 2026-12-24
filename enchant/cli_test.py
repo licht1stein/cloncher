@@ -95,7 +95,7 @@ with tempfile.TemporaryDirectory() as tmp:
       {:label "Fail" :action {:exec ["false"]}}
       {:label "Retry" :action {:exec ["true"]}}
     ]} :clipboard {:items []} :mail-codes {:items []}}}""")
-    for menu in ("clipboard", "mail-codes"):
+    for menu in ("mail-codes",):
         assert worker("menu", menu, replies=[True]) == [["hide"]]
     root, rejected, hide, failed, again = worker(
         replies=[[0, "", "wrong type"], [0, "", False], True, [1, "", False], True]

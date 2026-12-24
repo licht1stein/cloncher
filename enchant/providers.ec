@@ -66,10 +66,8 @@
           (and local (ec.io.files/file? local)) local
           :else nil)))
 (defn live-commands []
-  (let [cam (camera-bin ec.sys/env)]
-    (vec (concat [(recording-command (record-bin ec.sys/env))]
-                 (when cam [[cam "status" "--edn"]])
-                 [backup-command dnd-command inhibit-command vpn-command]))))
+  [(recording-command (record-bin ec.sys/env))
+   backup-command dnd-command inhibit-command vpn-command])
 (defn- lines [s] (filter text (ec.str/split s "\n")))
 (defn- json [s] (try (ec.data.json/decode s) (catch _ nil)))
 (defn- array [s] (let [v (json s)] (if (vector? v) v [])))
@@ -389,11 +387,14 @@
   (when (:recording status)
     (assoc (row "Stop recording" [script "stop"]) :icon "󰓛" :subtitle "recording")))
 
-(defn- camera-status [run cam]
-  (if cam (try (read-string (run [cam "status" "--edn"])) (catch _ {})) {}))
+(defn- camera-running? [io]
+  (let [rdir (or (text ((:env io) "XDG_RUNTIME_DIR")) "/tmp")
+        pid-str ((:read io) (str rdir "/cloncher-camera.pid"))
+        pid (when (text pid-str) (try (parse-long (ec.str/trim pid-str)) (catch _ nil)))]
+    (boolean (and (integer? pid) (ec.io.files/dir? (str "/proc/" pid))))))
 
-(defn- stop-camera [status cam]
-  (when (and cam (:running status))
+(defn- stop-camera [running? cam]
+  (when (and cam running?)
     (assoc (row "Hide talking head" [cam "stop"]) :icon "󰖠" :subtitle "camera overlay active")))
 
 (defn- recording-mode-hint [mic? cam?]
@@ -402,14 +403,14 @@
         cam? "with talking head"
         :else "video only"))
 
-(defn- recording [run script cam]
+(defn- recording [io run script cam]
   (let [st (recorder-status run script)
         stop (stop-recording st script)
         mic? (if (contains? st :mic?) (boolean (:mic? st)) true)
         cam? (boolean (:camera? st))
         hint (recording-mode-hint mic? cam?)
-        cam-st (camera-status run cam)
-        cam-stop (stop-camera cam-st cam)]
+        cam-up? (and cam (camera-running? io))
+        cam-stop (stop-camera cam-up? cam)]
     (vec (concat
            (when stop [stop])
            (when cam-stop [cam-stop])
@@ -425,7 +426,7 @@
             (assoc (row "Talking head" [script "toggle-camera"])
                    :icon "󰖠" :subtitle (if cam? "on" "off")
                    :toggle cam? :refresh :current :section 1)]
-           (when (and cam (not (:running cam-st)))
+           (when (and cam (not cam-up?))
              [(assoc (row "Show talking head" [cam "toggle"])
                      :icon "󰖠" :subtitle "drag anywhere · right-click for menu" :section 2)])))))
 
@@ -510,7 +511,7 @@
         cam (camera-bin (:env io))
         status (recorder-status run script)
         items [(stop-recording status script)
-               (stop-camera (camera-status run cam) cam)
+               (stop-camera (and cam (camera-running? io)) cam)
                (try (cast-item io bin) (catch _ nil))
                (when (= "active" (ec.str/trim (run backup-command)))
                  (assoc (row "Stop backup" [(str bin "menu/sync_status.clj") "backup-stop"])
@@ -588,7 +589,7 @@
              (row "Theme settings" ["noctalia" "msg" "settings-open" "appearance"])]
       :focus [(dnd-row (enabled? (run dnd-command)))
               (radio "Caffeine" "󰅶" (caffeine? run) "caffeine-toggle")]
-      :record (recording run (record-bin (:env io)) (camera-bin (:env io)))
+      :record (recording io run (record-bin (:env io)) (camera-bin (:env io)))
       :clipboard (clipboard-rows run (clipboard-bin (:env io)))
       :claude (accounts run (str bin "menu/claude_account.clj"))
       :mail-auth (vec (keep (fn [a] (when-let [name (text (get a "account"))]

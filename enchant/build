@@ -32,5 +32,5 @@ test -r "$font"
 CLONCHER_CONFIG="$PWD/$stage/resources/cloncher/default.edn" \
   "$stage/bin/cloncher-ec" rows main >/dev/null
 tar -C "$stage" -czf "$stage/cloncher-ec.tar.gz" bin enchant resources layer display display.so display-main file-sample screenshot record camera clipboard
-cp -a "$stage/." target/enchant/
+cp -af --remove-destination "$stage/." target/enchant/
 echo 'Ready: target/enchant/bin/cloncher-ec and target/enchant/cloncher-ec.tar.gz'

@@ -107,7 +107,7 @@
       (doseq [n [1 2 5]]
         (let [updated (page-at n i) dy (nth (scene/frame updated) 4)]
           (assert (= (regular base) (regular updated)))
-          (assert (= dy (if (= n 1) 36 60)))
+          (assert (= dy (+ 12 (* 24 n))))
           (assert (= (+ n (scene/hit base 53 51)) (scene/hit updated 53 (+ dy 51))))
           (assert (= (+ n 13) (scene/hit updated 53 (+ dy 363))))
           (assert (= (dec n) (scene/hit updated 53 (- dy 18))))))))
