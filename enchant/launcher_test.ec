@@ -34,7 +34,7 @@
             (assert (session/valid? after))
             (assert (= (:label row) (get-in wire [8 i 1])))
             (cond
-              (contains? #{:clipboard :mail-codes} dest)
+              (contains? #{:mail-codes} dest)
               (do (assert (= [{:compat ["menu" (name dest)]}] @calls))
                   (assert (= :complete (:status after))))
               dest

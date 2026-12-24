@@ -145,7 +145,7 @@
     (cond
       (nil? action) state
       (:edit action) (change-query config state (:edit action))
-      (contains? #{:clipboard :mail-codes} dest)
+      (contains? #{:mail-codes} dest)
       (do (effect! config {:action {:compat ["menu" (name dest)]}})
           (session/step state {:event :complete :reply 0}))
       dest (session/step state {:event :push :view (c/menu config dest)})
@@ -236,7 +236,7 @@
       "rename-workspace" (do (actions/execute config {:call :workspace/rename}) 0)
       "root" (run-menu config :main)
       "menu" (let [id (c/resolve-menu config target)]
-               (if (contains? #{:clipboard :mail-codes} id)
+               (if (contains? #{:mail-codes} id)
                  (do (compat ["menu" (name id)]) 0)
                  (run-menu config id)))
       (run-menu config (c/resolve-menu config op)))))

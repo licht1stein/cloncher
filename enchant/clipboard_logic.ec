@@ -1,0 +1,98 @@
+(ns clipboard-logic (:require [ec.str :as s]))
+
+;; Pure logic for native Enchant encrypted clipboard history:
+;; MIME type selection, password-manager exclusion, deduplication,
+;; bounded eviction, preview formatting, and CLI parsing.
+
+(def max-entries 200)
+(def max-bytes (* 16 1024 1024)) ;; 16 MiB cap per clipboard entry
+
+(def text-types
+  ["text/plain;charset=utf-8" "text/plain" "UTF8_STRING" "STRING" "TEXT"])
+
+(def image-types
+  ["image/png" "image/jpeg" "image/webp"])
+
+(defn password-hint?
+  "True if the offered MIME types include a KDE/Wayland password-manager hint."
+  [types]
+  (boolean (some #(or (= % "x-kde-passwordManagerHint")
+                      (= % "application/x-kde-passwordManagerHint"))
+                 types)))
+
+(defn should-ignore?
+  "Invariant: never record empty payloads, oversized payloads, or non-public password hints."
+  [types hint-value payload-size]
+  (or (<= (or payload-size 0) 0)
+      (> (or payload-size 0) max-bytes)
+      (and (password-hint? types)
+           (not= "public" (s/trim (or hint-value ""))))))
+
+(defn pick-mime
+  "Choose the preferred MIME type to capture from `wl-paste --list-types`."
+  [types]
+  (let [ts (set (remove s/blank? (or types [])))]
+    (or (first (filter #(contains? ts %) text-types))
+        (first (filter #(contains? ts %) image-types))
+        (first (filter #(s/starts-with? % "text/plain") types)))))
+
+(defn image-mime? [mime]
+  (and (string? mime) (s/starts-with? mime "image/")))
+
+(defn text-preview
+  "Collapse newlines/tabs into single spaces and truncate to a crisp single-line label."
+  [text max-len]
+  (let [clean (s/trim (s/replace (or text "") #"[\r\n\t\x00]+" " "))
+        collapsed (s/replace clean #" {2,}" " ")
+        lim (max 8 (or max-len 72))]
+    (if (> (count collapsed) lim)
+      (str (subs collapsed 0 (dec lim)) "…")
+      collapsed)))
+
+(defn human-bytes [n]
+  (let [b (max 0 (or n 0))]
+    (cond (>= b (* 1024 1024)) (str (quot (+ b 524288) (* 1024 1024)) " MiB")
+          (>= b 1024) (str (quot (+ b 512) 1024) " KiB")
+          :else (str b " B"))))
+
+(defn format-age [now-sec ts-sec]
+  (let [diff (max 0 (- (or now-sec 0) (or ts-sec 0)))]
+    (cond (< diff 60) "just now"
+          (< diff 3600) (str (quot diff 60) "m ago")
+          (< diff 86400) (str (quot diff 3600) "h ago")
+          :else (str (quot diff 86400) "d ago"))))
+
+(defn entry-preview [mime payload]
+  (if (image-mime? mime)
+    (str "Image (" (s/upper-case (or (second (s/split mime "/")) "IMG")) " · "
+         (human-bytes (ec.data.bytes/size (or payload ""))) ")")
+    (text-preview payload 72)))
+
+(defn upsert-entry
+  "Insert or promote an entry (deduplicated by :hash) to the front of `entries`,
+   capping length at `limit`. Returns {:entries [...] :evicted [id ...]}."
+  ([entries entry] (upsert-entry entries entry max-entries))
+  ([entries entry limit]
+   (let [h (:hash entry)
+         kept (vec (remove #(= (:hash %) h) entries))
+         merged (into [entry] kept)
+         cap (max 1 limit)]
+     (if (> (count merged) cap)
+       {:entries (subvec merged 0 cap)
+        :evicted (mapv :id (subvec merged cap))}
+       {:entries merged :evicted []}))))
+
+(defn remove-entry [entries id]
+  (vec (remove #(= (:id %) id) entries)))
+
+(defn parse-args [args]
+  (let [xs (vec args)
+        cmd (or (first xs) "list")
+        more (if (seq xs) (subvec xs 1) [])]
+    (loop [rs more opts {:cmd cmd :edn? false :arg nil}]
+      (if (empty? rs)
+        opts
+        (let [a (first rs) tail (subvec rs 1)]
+          (cond
+            (= a "--edn") (recur tail (assoc opts :edn? true))
+            :else (recur tail (if (nil? (:arg opts)) (assoc opts :arg a) opts))))))))

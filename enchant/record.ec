@@ -63,6 +63,18 @@
   (when-let [cb (camera-bin)]
     (ec.sys/cmd cb ["stop-auto"])))
 
+(defn- ws-state-file []
+  (str (or (ec.sys/env "XDG_RUNTIME_DIR") "/tmp") "/cloncher-record-ws.edn"))
+
+(defn- restore-workspace! []
+  (let [p (ws-state-file)]
+    (when (ec.io.files/file? p)
+      (let [st (try (read-string (slurp p)) (catch _ nil))]
+        (ec.sys/cmd "rm" ["-f" p])
+        (when (map? st)
+          (doseq [argv (logic/workspace-restore-cmds st)]
+            (ec.sys/cmd (first argv) (vec (rest argv)))))))))
+
 (defn- cloncher-bin []
   (let [root (ec.sys/env "CLONCHER_ROOT")
         local (when (seq root) (str root "/bin/cloncher-ec"))]
@@ -418,6 +430,7 @@
 
 (defn- finish-recording! [filename has-audio?]
   (stop-auto-camera!)
+  (restore-workspace!)
   (when (and (seq filename) (ec.io.files/file? filename))
     (let [picked (show-picker "Recording name (Esc/empty to keep or discard)" [])
           discard? (and (s/blank? (or picked ""))
@@ -466,6 +479,50 @@
                         :mic-source mic-source :camera? camera? :dir dir})
               (notify! "Could not locate that window on screen"))))))))
 
+(defn- record-workspace! [mic-source dir]
+  (let [outputs (niri-json "outputs")
+        virt (logic/virtual-output outputs)]
+    (cond
+      (and (nil? virt) (not (ec.io.files/dir? "/sys/module/vkms")))
+      (notify! "Workspace recording needs a virtual screen: run `sudo modprobe vkms` once.")
+
+      (nil? virt)
+      (notify! "vkms is loaded, but niri reports no Virtual output.")
+
+      :else
+      (let [ws-items (logic/workspace-picker-items (or (niri-json "workspaces") []))
+            chosen (case (count ws-items)
+                     0 nil
+                     1 (first ws-items)
+                     (when-let [lbl (show-picker "Workspace to record in background"
+                                                 (mapv :label ws-items))]
+                       (some #(when (= (:label %) lbl) %) ws-items)))]
+        (when chosen
+          (let [vname (get virt "name")
+                orig-out (:output chosen)
+                ws-ref (:ref chosen)
+                mode-args (logic/virtual-mode-args virt 1920 1080)]
+            (ec.sys/cmd "niri" ["msg" "output" vname "on"])
+            (ec.sys/cmd "niri" (into ["msg"] mode-args))
+            (ec.sys/sleep-ms 250)
+            (ec.io.files/write (ws-state-file)
+                               (pr-str {:workspace-ref ws-ref
+                                        :origin-output orig-out
+                                        :virtual-output vname}))
+            (try
+              (let [[_ rc] (ec.sys/cmd "niri" ["msg" "action" "move-workspace-to-monitor"
+                                               "--reference" ws-ref vname])]
+                (when-not (zero? rc)
+                  (throw "Could not move workspace to virtual monitor"))
+                (when (seq orig-out)
+                  (ec.sys/cmd "niri" ["msg" "action" "focus-monitor" orig-out]))
+                (ec.sys/sleep-ms 150)
+                (record! {:output vname :mic-source mic-source :camera? false :dir dir})
+                (notify! (str "Recording Workspace " ws-ref " in background — switch workspaces freely.")))
+              (catch e
+                (restore-workspace!)
+                (throw e)))))))))
+
 (defn run [args]
   (try
     (let [{:keys [cmd edn? mic? camera? mic-device dir file has-audio? language speakers]} (logic/parse-args args)
@@ -500,8 +557,18 @@
 
         "stop"
         (do (stop-auto-camera!)
-            (if (recording?) (stop-recording!) (println "No active recording"))
+            (if (recording?)
+              (stop-recording!)
+              (do (restore-workspace!) (println "No active recording")))
             0)
+
+        "workspace"
+        (if (recording?)
+          (do (println "Recording already in progress") 1)
+          (let [mic (or mic-device (when use-mic? (choose-microphone)))]
+            (when (or (not use-mic?) mic (empty? (microphone-sources)))
+              (record-workspace! mic dir))
+            0))
 
         "screen"
         (if (recording?)
@@ -566,7 +633,7 @@
                   (transcribe! file lang (if (= spk :auto) nil spk)))))
             0))
 
-        (do (println "Usage: record [status|waybar|stop|screen|region|window|audio|transcribe|finish|follow-output|unmix]")
+        (do (println "Usage: record [status|waybar|stop|screen|region|window|workspace|audio|toggle-mic|toggle-camera|transcribe|finish|follow-output|unmix]")
             2)))
     (catch e
       (println (str "record: " e))

@@ -293,7 +293,7 @@
                                   x (quot (signed (nth words 2)) 256)
                                   y (quot (signed (nth words 3)) 256)]
                               (when-let [cd (:cursor-dev st)]
-                                (send! c cd 1 [serial 1])) ;; 1 = default arrow pointer
+                                (send! c cd 1 [serial 8])) ;; 8 = crosshair cursor
                               (swap! c assoc :current [x y]))
                           2 (let [x (quot (signed (nth words 1)) 256)
                                   y (quot (signed (nth words 2)) 256)]

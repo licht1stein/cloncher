@@ -58,6 +58,13 @@
     (cond (and installed (ec.io.files/file? installed)) installed
           (and local (ec.io.files/file? local)) local
           :else nil)))
+(defn- clipboard-bin [env]
+  (let [root (text (env "CLONCHER_ROOT"))
+        installed (when root (str root "/clipboard"))
+        local (when root (str root "/target/enchant/clipboard"))]
+    (cond (and installed (ec.io.files/file? installed)) installed
+          (and local (ec.io.files/file? local)) local
+          :else nil)))
 (defn live-commands []
   (let [cam (camera-bin ec.sys/env)]
     (vec (concat [(recording-command (record-bin ec.sys/env))]
@@ -409,6 +416,8 @@
            [(assoc (row "Record screen" [script "screen"]) :icon "󰹑" :subtitle hint)
             (assoc (row "Record region" [script "region"]) :icon "󱂬" :subtitle hint)
             (assoc (row "Record window" [script "window"]) :icon "󰖯" :subtitle hint)
+            (assoc (row "Record workspace" [script "workspace"]) :icon "󰖲"
+                   :subtitle (str (if mic? "with mic" "video only") " · background"))
             (assoc (row "Record audio only" [script "audio"]) :icon "󰍬" :subtitle "mic + speakers")
             (assoc (row "Microphone" [script "toggle-mic"])
                    :icon (if mic? "󰍬" "󰍭") :subtitle (if mic? "on" "off")
@@ -524,10 +533,35 @@
                                     [script "switch" name]))) profiles))
           (row "Add account" ["kitty" script "login"]))))
 
+(defn- clipboard-rows [run cb]
+  (if-not cb
+    [{:icon "󰨸" :label "Clipboard binary not built" :subtitle "run enchant/build" :action nil}]
+    (do
+      (run [cb "ensure-watch"])
+      (let [items (try (let [v (read-string (run [cb "list" "--edn"]))]
+                         (if (vector? v) v []))
+                       (catch _ []))]
+        (if (empty? items)
+          [{:icon "󰨸" :label "Clipboard history is empty"
+            :subtitle "watcher is active — copy something" :action nil}]
+          (conj (mapv (fn [{:keys [id mime preview age]}]
+                        (assoc (row (or (text preview) "(empty)") [cb "copy" id])
+                               :icon (if (and (string? mime) (ec.str/starts-with? mime "image/")) "󰋩" "󰨸")
+                               :subtitle (or (text age) "")
+                               :hint "copy"
+                               :alt-action {:argv [cb "delete" id]}
+                               :alt-hint "delete"
+                               :alt-refresh :current))
+                      items)
+                (assoc (row "Clear clipboard history" [cb "clear"])
+                       :icon "󰃢" :subtitle "remove all entries"
+                       :section 1 :refresh :current)))))))
+
 (def aliases
   {:windows/list :windows :wifi/networks :wifi :connect/status :connect
    :bluetooth/devices :bluetooth :sound/devices :sound :appearance/themes :look
-   :focus/status :focus :record/status :record :claude/accounts :claude :keys/bindings :keybindings
+   :focus/status :focus :record/status :record :clipboard/history :clipboard
+   :claude/accounts :claude :keys/bindings :keybindings
    :mail/accounts :mail-auth :power-profiles :power-profile :tailscale/networks :tailscale})
 
 (defn rows-with [io provider]
@@ -554,6 +588,7 @@
       :focus [(dnd-row (enabled? (run dnd-command)))
               (radio "Caffeine" "󰅶" (caffeine? run) "caffeine-toggle")]
       :record (recording run (record-bin (:env io)) (camera-bin (:env io)))
+      :clipboard (clipboard-rows run (clipboard-bin (:env io)))
       :claude (accounts run (str bin "menu/claude_account.clj"))
       :mail-auth (vec (keep (fn [a] (when-let [name (text (get a "account"))]
                                       (row (str "Authorize " name) ["kitty" (str bin "email.clj") "authorize" name])))

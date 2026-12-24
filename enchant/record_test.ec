@@ -70,4 +70,31 @@
             :file nil :has-audio? false :language nil :speakers nil}
            (logic/parse-args ["window" "--no-mic" "--no-camera"])))
 
+;; Virtual output & background workspace recording laws
+(let [outs {"DP-1" {"name" "DP-1" "modes" []}
+            "Virtual-1" {"name" "Virtual-1"
+                         "modes" [{"width" 1920 "height" 1080 "refresh_rate" 60000}]}}
+      virt (logic/virtual-output outs)]
+  (assert (= "Virtual-1" (get virt "name")))
+  (assert (= ["output" "Virtual-1" "mode" "1920x1080@60.000"]
+             (logic/virtual-mode-args virt 1920 1080)))
+  (assert (= ["output" "Virtual-1" "custom-mode" "2560x1440@60"]
+             (logic/virtual-mode-args virt 2560 1440))))
+
+(let [ws [{"idx" 2 "name" "work" "output" "DP-1" "is_focused" false}
+          {"idx" 1 "name" nil "output" "DP-1" "is_focused" true}]
+      items (logic/workspace-picker-items ws)]
+  (assert (= "1" (:ref (first items))))
+  (assert (= "work" (:ref (second items))))
+  (assert (s/includes? (:label (first items)) "current")))
+
+(assert (= [["niri" "msg" "action" "move-workspace-to-monitor" "--reference" "work" "DP-1"]
+            ["niri" "msg" "output" "Virtual-1" "off"]]
+           (logic/workspace-restore-cmds {:workspace-ref "work"
+                                          :origin-output "DP-1"
+                                          :virtual-output "Virtual-1"})))
+(assert (= [] (logic/workspace-restore-cmds {:workspace-ref "work"
+                                             :origin-output "DP-1"
+                                             :virtual-output "DP-1"})))
+
 (println "record tests passed")

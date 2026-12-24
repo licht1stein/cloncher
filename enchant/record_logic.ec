@@ -324,6 +324,72 @@
                         blocks))
            "\n"))))
 
+;; ---- Virtual output & workspace recording ----
+
+(defn virtual-output
+  "Find the first vkms Virtual-* output from `niri msg -j outputs`, or nil."
+  [outputs]
+  (let [vals-list (if (map? outputs) (vals outputs) outputs)]
+    (first (sort-by #(str (get % "name"))
+                    (filter (fn [o]
+                              (s/starts-with? (s/lower-case (str (or (get o "name") ""))) "virtual"))
+                            vals-list)))))
+
+(defn workspace-reference
+  "Stable niri workspace reference: name if set, otherwise 1-based idx string."
+  [ws]
+  (let [nm (get ws "name")]
+    (if (and (string? nm) (not (s/blank? nm)))
+      nm
+      (str (get ws "idx")))))
+
+(defn workspace-picker-items
+  "Format niri workspaces for Cloncher picker, focused workspace first."
+  [workspaces]
+  (let [ordered (sort-by (fn [w] [(if (get w "is_focused") 0 1)
+                                  (str (or (get w "output") ""))
+                                  (or (get w "idx") 0)])
+                         workspaces)]
+    (mapv (fn [w]
+            (let [ref (workspace-reference w)
+                  out (or (get w "output") "")
+                  focused? (boolean (get w "is_focused"))
+                  lbl (str (if focused? "★ " "") "Workspace " ref
+                           (when (seq out) (str " (" out ")"))
+                           (when focused? " · current"))]
+              {:label lbl :ref ref :output out :focused? focused?}))
+          ordered)))
+
+(defn virtual-mode-args
+  "Return the `niri msg output <conn> ...` mode args for [w h]."
+  [output w h]
+  (let [conn (get output "name")
+        modes (or (get output "modes") [])
+        hits (sort-by #(- (or (get % "refresh_rate") 0))
+                      (filter #(and (= w (get % "width")) (= h (get % "height"))) modes))
+        best (first hits)]
+    (if best
+      (let [rr (or (get best "refresh_rate") 60000)
+            whole (quot rr 1000)
+            frac (mod rr 1000)
+            pad3 (cond (< frac 10) (str "00" frac)
+                       (< frac 100) (str "0" frac)
+                       :else (str frac))]
+        ["output" conn "mode" (str w "x" h "@" whole "." pad3)])
+      ["output" conn "custom-mode" (str w "x" h "@60")])))
+
+(defn workspace-restore-cmds
+  "Build niri commands to return a recorded workspace to its original monitor
+   and power off the virtual output. Invariant: returns [] if state is incomplete."
+  [{:keys [workspace-ref origin-output virtual-output]}]
+  (if (and (string? workspace-ref) (not (s/blank? workspace-ref))
+           (string? origin-output) (not (s/blank? origin-output))
+           (string? virtual-output) (not (s/blank? virtual-output))
+           (not= origin-output virtual-output))
+    [["niri" "msg" "action" "move-workspace-to-monitor" "--reference" workspace-ref origin-output]
+     ["niri" "msg" "output" virtual-output "off"]]
+    []))
+
 ;; ---- CLI argument parsing ----
 
 (defn parse-args [args]

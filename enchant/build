@@ -20,6 +20,7 @@ ec build -I enchant -o "$stage/file-sample" enchant/file_sample.ec
 ec build -I enchant -o "$stage/screenshot" enchant/screenshot_main.ec
 ec build -I enchant -o "$stage/record" enchant/record_main.ec
 ec build -I enchant -o "$stage/camera" enchant/camera_main.ec
+ec build -I enchant -o "$stage/clipboard" enchant/clipboard_main.ec
 ec build -I enchant -o "$stage/display-main" enchant/display_main.ec
 
 font=$(fc-match -f '%{file}' 'JetBrainsMono Nerd Font')
@@ -30,6 +31,6 @@ test -r "$font"
 
 CLONCHER_CONFIG="$PWD/$stage/resources/cloncher/default.edn" \
   "$stage/bin/cloncher-ec" rows main >/dev/null
-tar -C "$stage" -czf "$stage/cloncher-ec.tar.gz" bin enchant resources layer display display.so display-main file-sample screenshot record camera
+tar -C "$stage" -czf "$stage/cloncher-ec.tar.gz" bin enchant resources layer display display.so display-main file-sample screenshot record camera clipboard
 cp -a "$stage/." target/enchant/
 echo 'Ready: target/enchant/bin/cloncher-ec and target/enchant/cloncher-ec.tar.gz'
