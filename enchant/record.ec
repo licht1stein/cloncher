@@ -502,14 +502,16 @@
                 orig-out (:output chosen)
                 ws-ref (:ref chosen)
                 mode-args (logic/virtual-mode-args virt 1920 1080)]
-            (ec.sys/cmd "niri" ["msg" "output" vname "on"])
-            (ec.sys/cmd "niri" (into ["msg"] mode-args))
-            (ec.sys/sleep-ms 250)
+            ;; Persist restore state BEFORE powering on Virtual-1 so any failure
+            ;; during mode-set, move, or launch always powers Virtual-1 back off.
             (ec.io.files/write (ws-state-file)
                                (pr-str {:workspace-ref ws-ref
                                         :origin-output orig-out
                                         :virtual-output vname}))
             (try
+              (ec.sys/cmd "niri" ["msg" "output" vname "on"])
+              (ec.sys/cmd "niri" (into ["msg"] mode-args))
+              (ec.sys/sleep-ms 250)
               (let [[_ rc] (ec.sys/cmd "niri" ["msg" "action" "move-workspace-to-monitor"
                                                "--reference" ws-ref vname])]
                 (when-not (zero? rc)
