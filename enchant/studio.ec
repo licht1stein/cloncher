@@ -8,7 +8,7 @@
             [matching :as matching]
             [scene :as scene]
             [screenshot-logic :as shot]
-            [ec.str :as str]))
+            [clojure.string :as str]))
 
 (defonce config
   (let [user-cfg (str (ec.sys/env "HOME") "/.config/cloncher/config.edn")

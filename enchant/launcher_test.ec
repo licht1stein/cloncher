@@ -1,5 +1,5 @@
 (ns launcher-test
-  (:require [launcher :as app] [catalog :as c] [window :as w] [session :as session]
+  (:require [clojure.string :as s] [launcher :as app] [catalog :as c] [window :as w] [session :as session]
             [actions :as actions] [lists :as lists] [providers :as providers] [logic :as l]))
 
 ;; The sole activation effect is replaced by a ledger. Never execute a command
@@ -101,6 +101,6 @@
 ;; The protocol projects display fields, not launch instructions or opaque data.
 (let [r {:label "Display" :private "omit" :action {:argv ["omit"]} :alt-action {:exec ["omit"]}}
       msg (w/message {:prompt "Test" :opaque "omit"} [r] 1 false)]
-  (assert (not (ec.str/includes? (ec.data.json/encode msg) "omit"))))
+  (assert (not (s/includes? (ec.data.json/encode msg) "omit"))))
 
 (println "Launcher: every bundled menu row, protocol projection, routing and isolated activation passed")

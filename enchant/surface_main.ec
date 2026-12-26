@@ -1,4 +1,4 @@
-(ns surface-main (:require [overlay :as overlay] [surface.gpu.wayland :as wl]
+(ns surface-main (:require [clojure.string :as s] [overlay :as overlay] [surface.gpu.wayland :as wl]
                            [display :as display] [window :as window] [providers :as providers]))
 
 (def client (atom nil))
@@ -97,7 +97,7 @@
                                  (not= key "semicolon")))
                           (:events @c))]
     (swap! c update :events #(vec (drop (count chars) %)))
-    (ec.str/join "" (mapv second chars))))
+    (s/join "" (mapv second chars))))
 
 (defn exchange [frame]
   (case (first frame)

@@ -1,10 +1,10 @@
-(ns clipboard (:require [clipboard-logic :as logic] [file-preview :as fp] [ec.str :as s]))
+(ns clipboard (:require [clipboard-logic :as logic] [file-preview :as fp] [clojure.string :as s]))
 
 ;; Native Enchant encrypted clipboard history manager.
 ;; - Captures text & images via `wl-paste --watch` (self-healing supervisor loop)
 ;; - Skips password-manager copies (`x-kde-passwordManagerHint` != "public")
-;; - Encrypts index & payloads with AES-256-CBC+PBKDF2 (openssl) using a master key
-;;   stored in the desktop Secret Service (`secret-tool`), 0700/0600 permissions.
+;; - Encrypts index & payloads in-process with native AES-256-GCM AEAD (ec.io.crypto)
+;;   using a master key stored in the desktop Secret Service (`secret-tool`), 0700/0600 permissions.
 
 (defn- runtime-dir []
   (or (ec.sys/env "XDG_RUNTIME_DIR") "/tmp"))
@@ -49,53 +49,43 @@
                  (ec.sys/cmd "secret-tool" ["lookup" "application" "cloncher"
                                             "purpose" "clipboard-history-ec"])
                  ["" 1])
-        found (when (zero? rc) (s/trim k))]
-    (if (seq found)
-      found
-      (if (ec.io.files/file? (key-file))
-        (s/trim (slurp (key-file)))
-        (let [[gen rc2] (ec.sys/cmd "openssl" ["rand" "-hex" "32"])
-              secret (if (zero? rc2) (s/trim gen) (throw "Could not generate clipboard key"))]
-          (if (ec.sys/find-exec "secret-tool")
-            (let [[_ rc3] (ec.sys/cmd "secret-tool"
-                                      ["store" "--label=Cloncher clipboard history"
-                                       "application" "cloncher"
-                                       "purpose" "clipboard-history-ec"]
-                                      {:stdin secret})]
-              (when-not (zero? rc3)
-                (ec.io.files/write (key-file) secret)
-                (ec.sys/cmd "chmod" ["600" (key-file)])))
-            (do (ec.io.files/write (key-file) secret)
-                (ec.sys/cmd "chmod" ["600" (key-file)])))
-          secret)))))
+        found (when (zero? rc) (s/trim k))
+        secret (cond
+                 (seq found) found
+                 (ec.io.files/file? (key-file)) (s/trim (slurp (key-file)))
+                 :else
+                 (let [gen (ec.io.crypto/hex-encode (ec.io.crypto/rand-bytes 32))]
+                   (if (ec.sys/find-exec "secret-tool")
+                     (let [[_ rc3] (ec.sys/cmd "secret-tool"
+                                               ["store" "--label=Cloncher clipboard history"
+                                                "application" "cloncher"
+                                                "purpose" "clipboard-history-ec"]
+                                               {:stdin gen})]
+                       (when-not (zero? rc3)
+                         (ec.io.files/write (key-file) gen)
+                         (ec.sys/cmd "chmod" ["600" (key-file)])))
+                     (do (ec.io.files/write (key-file) gen)
+                         (ec.sys/cmd "chmod" ["600" (key-file)])))
+                   gen))]
+    (logic/derive-key secret)))
 
-(defn- encrypt-to-file! [key path raw]
+(defn- encrypt-to-file! [key path raw aad]
   (let [tmp (str path ".tmp." (ec.core.time/monotonic-time :nanosecond))
-        [_ rc] (ec.sys/cmd "openssl" ["enc" "-aes-256-cbc" "-pbkdf2" "-iter" "10000"
-                                      "-salt" "-pass" "env:CLONCHER_CLIP_KEY" "-out" tmp]
-                           {:stdin raw :env {"CLONCHER_CLIP_KEY" key}})]
-    (when-not (zero? rc)
-      (ec.sys/cmd "rm" ["-f" tmp])
-      (throw "Clipboard encryption failed"))
+        nonce (ec.io.crypto/rand-bytes 12)
+        wire (logic/seal-envelope key nonce raw aad)]
+    (ec.io.files/write tmp wire)
     (ec.sys/cmd "chmod" ["600" tmp])
     (ec.sys/cmd "mv" ["-f" tmp path])))
 
-(defn- decrypt-file [key path]
+(defn- decrypt-file [key path aad]
   (when (ec.io.files/file? path)
-    (let [[out rc] (ec.sys/cmd "openssl" ["enc" "-d" "-aes-256-cbc" "-pbkdf2" "-iter" "10000"
-                                          "-pass" "env:CLONCHER_CLIP_KEY" "-in" path]
-                               {:env {"CLONCHER_CLIP_KEY" key}})]
-      (when (zero? rc) out))))
-
-(defn- sha256-hex [raw]
-  (let [[out rc] (ec.sys/cmd "openssl" ["dgst" "-sha256" "-r"] {:stdin raw})]
-    (when (zero? rc)
-      (first (s/split (s/trim out) #" +")))))
+    (let [wire (try (slurp path) (catch _ nil))]
+      (logic/open-envelope key wire aad))))
 
 ;; ---- Index persistence ----
 
 (defn- load-index [key]
-  (if-let [raw (decrypt-file key (index-path))]
+  (if-let [raw (decrypt-file key (index-path) "cloncher:index")]
     (try
       (let [xs (ec.data.json/decode raw)]
         (if (vector? xs)
@@ -113,7 +103,7 @@
                           {"id" (:id e) "hash" (:hash e) "mime" (:mime e)
                            "preview" (:preview e) "size" (:size e) "time" (:time e)})
                         entries))]
-    (encrypt-to-file! key (index-path) payload)))
+    (encrypt-to-file! key (index-path) payload "cloncher:index")))
 
 ;; ---- Wayland clipboard capture & restore ----
 
@@ -136,14 +126,14 @@
                     blank-text? (and (not (logic/image-mime? mime)) (s/blank? payload))]
                 (when (and (not blank-text?) (not (logic/should-ignore? types hint sz)))
                   (let [key (master-key!)
-                        h (sha256-hex payload)
+                        h (logic/sha256-hex payload)
                         id (subs h 0 16)
                         now (ec.core.time/system-time :second)
                         entry {:id id :hash h :mime mime
                                :preview (logic/entry-preview mime payload)
                                :size sz :time now}
                         {:keys [entries evicted]} (logic/upsert-entry (load-index key) entry)]
-                    (encrypt-to-file! key (entry-path id) payload)
+                    (encrypt-to-file! key (entry-path id) payload (str "cloncher:entry:" id))
                     (save-index! key entries)
                     (doseq [old-id evicted]
                       (when (not= old-id id)
@@ -154,7 +144,7 @@
         entries (load-index key)
         entry (some #(when (= (:id %) id) %) entries)]
     (when entry
-      (when-let [raw (decrypt-file key (entry-path id))]
+      (when-let [raw (decrypt-file key (entry-path id) (str "cloncher:entry:" id))]
         (let [mime (or (:mime entry) "text/plain;charset=utf-8")
               now (ec.core.time/system-time :second)
               promoted (logic/promote-entry entries id now)
@@ -196,7 +186,7 @@
         entry (some #(when (= (:id %) id) %) entries)]
     (if-not entry
       [key-id "Entry not found" [] []]
-      (if-let [raw (decrypt-file key (entry-path id))]
+      (if-let [raw (decrypt-file key (entry-path id) (str "cloncher:entry:" id))]
         (let [mime (or (:mime entry) "text/plain")
               sz (or (:size entry) (ec.data.bytes/size raw))
               age (logic/format-age (ec.core.time/system-time :second) (:time entry))]

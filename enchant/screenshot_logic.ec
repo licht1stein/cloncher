@@ -1,4 +1,4 @@
-(ns screenshot-logic (:require [ec.str :as s]))
+(ns screenshot-logic (:require [clojure.string :as s]))
 
 ;; Pure geometry, SHM format mapping, arrow/stamp/blur rendering args,
 ;; toolbar layout/hit-testing, and CLI parsing for native Enchant screenshots.

@@ -1,4 +1,4 @@
-(ns clipboard-logic (:require [ec.str :as s]))
+(ns clipboard-logic (:require [clojure.string :as s]))
 
 ;; Pure logic for native Enchant encrypted clipboard history:
 ;; MIME type selection, password-manager exclusion, deduplication,
@@ -109,6 +109,39 @@
 
     :else
     ["-M" "ctrl" "-k" "v" "-m" "ctrl"]))
+
+(defn derive-key
+  "Derive a fixed 32-byte AES-256 key from a master secret string."
+  [master-secret]
+  (ec.io.crypto/sha256 (str (or master-secret ""))))
+
+(defn sha256-hex
+  "Lowercase 64-char SHA-256 hex digest using native hardware-accelerated crypto."
+  [raw]
+  (ec.io.crypto/hex-encode (ec.io.crypto/sha256 (or raw ""))))
+
+(defn seal-envelope
+  "Encrypt raw bytes/string with AES-256-GCM bound to `aad`.
+   Wire format: ECGC1:<b64-nonce>:<b64-tag>:<b64-ciphertext>."
+  [key-bytes nonce raw aad]
+  (let [[ct tag] (ec.io.crypto/aes-256-gcm-encrypt key-bytes nonce (or raw "") (or aad ""))]
+    (str "ECGC1:"
+         (ec.io.crypto/b64-encode nonce) ":"
+         (ec.io.crypto/b64-encode tag) ":"
+         (ec.io.crypto/b64-encode ct))))
+
+(defn open-envelope
+  "Verify and decrypt an ECGC1 AES-256-GCM envelope. Fail-closed: returns nil on any tamper/mismatch."
+  [key-bytes wire aad]
+  (when (and (string? wire) (s/starts-with? wire "ECGC1:"))
+    (let [parts (s/split wire ":")]
+      (when (= 4 (count parts))
+        (try
+          (let [nonce (ec.io.crypto/b64-decode (nth parts 1))
+                tag (ec.io.crypto/b64-decode (nth parts 2))
+                ct (ec.io.crypto/b64-decode (nth parts 3))]
+            (ec.io.crypto/aes-256-gcm-decrypt key-bytes nonce ct (or aad "") tag))
+          (catch _ nil))))))
 
 (defn parse-args [args]
   (let [xs (vec args)

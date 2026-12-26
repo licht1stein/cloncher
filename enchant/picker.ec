@@ -1,5 +1,5 @@
 (ns picker (:require [matching :as matching] [shortcuts :as shortcuts] [scene :as scene]
-                     [guards :as guards] [ec.str :as s]))
+                     [guards :as guards] [clojure.string :as s]))
 
 ;; The display supplies keys, never row IDs. Only the current set of matches
 ;; can authorize a row selection. An empty page has no selectable position.

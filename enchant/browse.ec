@@ -1,4 +1,4 @@
-(ns browse (:require [providers :as providers] [ec.str :as s] [guards :as guards]))
+(ns browse (:require [providers :as providers] [clojure.string :as s] [guards :as guards]))
 
 ;; Keep discovery separate from activation. A project menu can be built without
 ;; enumerating its files; the Find file view supplies :root on demand.

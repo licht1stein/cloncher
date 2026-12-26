@@ -1,4 +1,4 @@
-(ns record-test (:require [record-logic :as logic] [ec.str :as s]))
+(ns record-test (:require [record-logic :as logic] [clojure.string :as s]))
 
 ;; Directory expansion & default recording paths
 (assert (= "/home/me/Videos/2026-12-22_12-00-00.mp4"

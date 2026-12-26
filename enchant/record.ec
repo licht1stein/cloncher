@@ -1,4 +1,4 @@
-(ns record (:require [record-logic :as logic] [ec.str :as s]))
+(ns record (:require [record-logic :as logic] [clojure.string :as s]))
 
 ;; Native Enchant screen & audio recorder replacing wf_recorder.clj.
 ;; Uses target/enchant/screenshot select (no slurp), wf-recorder (video),

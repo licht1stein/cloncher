@@ -1,5 +1,5 @@
 (ns screenshot (:require [screenshot-logic :as logic] [scene :as scene]
-                         [surface.gpu.wayland :as wl] [ec.str :as s]))
+                         [surface.gpu.wayland :as wl] [clojure.string :as s]))
 
 ;; Pure-Enchant Wayland screenshot & annotation tool:
 ;; - Translucent fullscreen layer-shell region selector with arrow cursor & size badge

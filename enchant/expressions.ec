@@ -16,7 +16,7 @@
 
 (defn parse-atuin [out]
   (vec (keep (fn [line]
-               (when-let [tab (ec.str/index-of line "\t")]
+               (when-let [tab (s/index-of line "\t")]
                  (let [cmd (subs line (inc tab))]
                    (when-not (s/blank? cmd) [cmd (subs line 0 tab)]))))
              (re-seq #"[^\x00]+" out))))
@@ -112,12 +112,12 @@
 
 (defn- commands [io mode text]
   (let [shell? (not= mode ">")
-        tokens (re-seq #"\S+" (ec.str/lower-case text))
+        tokens (re-seq #"\S+" (clojure.string/lower-case text))
         matches? (fn [cmd]
-                   (and (string? cmd) (not (ec.str/blank? cmd)) (or shell? (not= cmd text))
+                   (and (string? cmd) (not (s/blank? cmd)) (or shell? (not= cmd text))
                         (or (empty? tokens)
-                            (let [lower (ec.str/lower-case cmd)]
-                              (every? #(ec.str/includes? lower %) tokens)))))
+                            (let [lower (clojure.string/lower-case cmd)]
+                              (every? #(s/includes? lower %) tokens)))))
         previous (when-not shell? (map #(get % "cmd") (entries io "commands")))
         terminal (terminal? text)
         typed (when-not (or shell? (s/blank? text))

@@ -1,4 +1,4 @@
-(ns matching (:require [ec.str :as s]))
+(ns matching (:require [clojure.string :as s]))
 
 ;; Python's str.isspace also includes the four ASCII information separators.
 (def spaces

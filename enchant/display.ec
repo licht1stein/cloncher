@@ -1,4 +1,4 @@
-(ns display (:require [launcher :as launcher] [window :as window]
+(ns display (:require [clojure.string :as s] [launcher :as launcher] [window :as window]
                            [picker :as picker] [scene :as scene]))
 
 ;; No action metadata or hidden rows leave the Enchant process.
@@ -24,7 +24,7 @@
 
 (defn- preview-command [path]
   (let [root (ec.sys/env "CLONCHER_ROOT")]
-    (if (ec.str/starts-with? path "clipboard:")
+    (if (s/starts-with? path "clipboard:")
       (let [id (subs path 10)
             installed (str root "/clipboard")
             local (str root "/target/enchant/clipboard")]

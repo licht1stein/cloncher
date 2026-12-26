@@ -1,4 +1,4 @@
-(ns screenshot-test (:require [screenshot-logic :as logic] [ec.str :as s]))
+(ns screenshot-test (:require [screenshot-logic :as logic] [clojure.string :as s]))
 
 ;; SHM format mapping
 (assert (= "bgra" (logic/pix-fmt 0)))

@@ -1,4 +1,4 @@
-(ns camera (:require [camera-logic :as logic] [scene :as scene] [ec.str :as s]))
+(ns camera (:require [camera-logic :as logic] [scene :as scene] [clojure.string :as s]))
 
 ;; Native Enchant Talking Head — circular mirrored Wayland layer-shell webcam
 ;; overlay using ec.wl + ffmpeg (zero GTK4, zero GStreamer).

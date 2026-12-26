@@ -1,4 +1,4 @@
-(ns file-preview-test (:require [file-preview :as fp] [ec.str :as s]))
+(ns file-preview-test (:require [file-preview :as fp] [clojure.string :as s]))
 
 ;; Pure helper checks
 (assert (= "0 B" (fp/human-size 0)))

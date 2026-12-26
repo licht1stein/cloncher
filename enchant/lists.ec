@@ -1,5 +1,5 @@
 (ns lists
-  (:require [ec.str :as s]
+  (:require [clojure.string :as s]
             [clojure.set :as sets]))
 
 (defn- text? [x] (and (string? x) (not (s/blank? x))))

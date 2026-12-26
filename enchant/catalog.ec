@@ -52,7 +52,7 @@
 (defn search [rows query]
   ;; The CLI searches only static actions, with no picker page limit.
   (if (s/blank? query) rows
-    (let [index (mapv #(matching/prepare (ec.str/join " " [(:label %) (:subtitle %) (:source %)
+    (let [index (mapv #(matching/prepare (s/join " " [(:label %) (:subtitle %) (:source %)
                                                            (:search %) (:hint %)])) rows)
           details (mapv #(vector nil (:label %)) rows)
           fixed (mapv :shortcut rows)]
@@ -61,4 +61,4 @@
 (defn display [r]
   (let [detail (or (:subtitle r) (:source r) (:hint r))]
     (-> (str (:label r) (when detail (str "   ·   " detail)))
-        (ec.str/replace "\n" " ") (ec.str/replace "\r" " "))))
+        (s/replace "\n" " ") (s/replace "\r" " "))))

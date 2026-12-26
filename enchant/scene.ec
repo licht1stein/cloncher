@@ -1,4 +1,4 @@
-(ns scene (:require [ec.str :as s] [apps :as apps]))
+(ns scene (:require [clojure.string :as s] [apps :as apps]))
 
 (def defaults
   {"terminal_background" "#0a1512" "terminal_foreground" "#dae5df"

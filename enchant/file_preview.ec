@@ -1,4 +1,4 @@
-(ns file-preview (:require [ec.str :as s]))
+(ns file-preview (:require [clojure.string :as s]))
 
 ;; Bounded native Enchant file previews. Archive entries are read as data
 ;; via zipinfo/bsdtar and are never extracted to disk.

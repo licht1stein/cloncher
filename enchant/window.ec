@@ -20,7 +20,7 @@
 (def transport (atom nil))
 (defn pipe [message]
   (println (ec.data.json/encode message))
-  (let [line (ec.io/read-stdin-line)]
+  (let [line (ec.io/read-line)]
     (c/check line "Window disconnected")
     (ec.data.json/decode line)))
 

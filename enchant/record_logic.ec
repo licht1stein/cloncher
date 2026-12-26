@@ -1,4 +1,4 @@
-(ns record-logic (:require [ec.str :as s]))
+(ns record-logic (:require [clojure.string :as s]))
 
 ;; Pure logic for native Enchant screen/audio recording, dual-channel audio mix
 ;; routing, Niri window geometry, rename safety, and local speaker-attributed

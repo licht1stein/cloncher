@@ -1,4 +1,4 @@
-(ns camera-test (:require [camera-logic :as logic] [ec.str :as s]))
+(ns camera-test (:require [camera-logic :as logic] [clojure.string :as s]))
 
 ;; Size presets & clamping
 (assert (= 140 (logic/normalize-size "s")))

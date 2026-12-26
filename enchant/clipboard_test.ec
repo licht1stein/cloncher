@@ -1,4 +1,4 @@
-(ns clipboard-test (:require [clipboard-logic :as logic] [ec.str :as s]))
+(ns clipboard-test (:require [clipboard-logic :as logic] [clojure.string :as s]))
 
 ;; Password-manager exclusion invariant
 (assert (logic/password-hint? ["text/plain" "x-kde-passwordManagerHint"]))
@@ -53,6 +53,21 @@
            (logic/paste-keys "firefox" "firefox")))
 (assert (= ["-M" "ctrl" "-k" "v" "-m" "ctrl"]
            (logic/paste-keys nil nil)))
+
+;; Native AES-256-GCM AEAD envelope laws (roundtrip, binary NUL/0xff safety, fail-closed tamper)
+(let [k1 (logic/derive-key "secret-one")
+      k2 (logic/derive-key "secret-two")
+      nonce (ec.io.crypto/rand-bytes 12)
+      payload (str "hello\u0000binary\u00ffworld")
+      wire (logic/seal-envelope k1 nonce payload "cloncher:entry:1")]
+  (assert (= 64 (count (logic/sha256-hex "abc"))))
+  (assert (= "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+             (logic/sha256-hex "abc")))
+  (assert (= payload (logic/open-envelope k1 wire "cloncher:entry:1")))
+  (assert (nil? (logic/open-envelope k2 wire "cloncher:entry:1")))
+  (assert (nil? (logic/open-envelope k1 wire "cloncher:entry:2")))
+  (assert (nil? (logic/open-envelope k1 (str wire "X") "cloncher:entry:1")))
+  (assert (nil? (logic/open-envelope k1 "not-an-envelope" "cloncher:entry:1"))))
 
 ;; CLI parsing
 (assert (= {:cmd "copy" :edn? false :arg "deadbeef"}

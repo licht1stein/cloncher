@@ -1,4 +1,4 @@
-(ns camera-logic (:require [ec.str :as s]))
+(ns camera-logic (:require [clojure.string :as s]))
 
 ;; Pure logic for native Enchant Talking Head circular webcam overlay:
 ;; free placement, corner snapping (screen or recorded window/region bounds),

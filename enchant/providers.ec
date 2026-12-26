@@ -1,4 +1,4 @@
-(ns providers)
+(ns providers (:require [clojure.string]))
 
 ;; Discovery only. The caller decides when to execute a selected argv.
 (defn- command [argv]
@@ -42,7 +42,7 @@
         (catch _ desktop)))))
 
 (defn- row [label argv] {:label label :action {:argv argv}})
-(defn- text [s] (when (and (string? s) (not (ec.str/blank? s))) s))
+(defn- text [s] (when (and (string? s) (not (clojure.string/blank? s))) s))
 (defn- bin-dir [env] (str (or (text (env "CLONCHER_DOTFILES")) (str (env "HOME") "/dotfiles")) "/bin/"))
 (defn- record-bin [env]
   (let [root (text (env "CLONCHER_ROOT"))
@@ -68,11 +68,11 @@
 (defn live-commands []
   [(recording-command (record-bin ec.sys/env))
    backup-command dnd-command inhibit-command vpn-command])
-(defn- lines [s] (filter text (ec.str/split s "\n")))
+(defn- lines [s] (filter text (clojure.string/split s "\n")))
 (defn- json [s] (try (ec.data.json/decode s) (catch _ nil)))
 (defn- array [s] (let [v (json s)] (if (vector? v) v [])))
 (defn- alphabetical [items]
-  (vec (sort-by (fn [item] (ec.str/lower-case (:label item))) items)))
+  (vec (sort-by (fn [item] (clojure.string/lower-case (:label item))) items)))
 
 (def desktop-keys
   (mapv (fn [key] [key (str "\n" key "=")])
@@ -83,30 +83,30 @@
   ;; Search for the handful of relevant keys rather than interpreting a loop
   ;; over hundreds of translations. Only inspect the main group, not actions.
   (let [source (str "\n" s)]
-    (when-let [start (ec.str/index-of source "\n[Desktop Entry]")]
+    (when-let [start (clojure.string/index-of source "\n[Desktop Entry]")]
       (let [tail (subs source (+ start (count "\n[Desktop Entry]")))
-            group (if-let [end (ec.str/index-of tail "\n[")] (subs tail 0 end) tail)]
+            group (if-let [end (clojure.string/index-of tail "\n[")] (subs tail 0 end) tail)]
         (reduce (fn [fields [key prefix]]
-                  (if-let [offset (ec.str/index-of group prefix)]
+                  (if-let [offset (clojure.string/index-of group prefix)]
                     (let [rest (subs group (+ offset (count prefix)))
-                          value (if-let [end (ec.str/index-of rest "\n")] (subs rest 0 end) rest)]
-                      (assoc fields key (ec.str/trim value)))
+                          value (if-let [end (clojure.string/index-of rest "\n")] (subs rest 0 end) rest)]
+                      (assoc fields key (clojure.string/trim value)))
                     fields)) {} desktop-keys)))))
 
 (defn- listed? [desktops names]
-  (some (fn [d] (contains? desktops d)) (ec.str/split (or names "") ";")))
+  (some (fn [d] (contains? desktops d)) (clojure.string/split (or names "") ";")))
 
 (defn app-paths [io home]
   (let [env (:env io)
         dirs (into [(or (text (env "XDG_DATA_HOME")) (str home "/.local/share"))]
-                   (ec.str/split (or (text (env "XDG_DATA_DIRS")) "/usr/local/share:/usr/share") ":"))
+                   (clojure.string/split (or (text (env "XDG_DATA_DIRS")) "/usr/local/share:/usr/share") ":"))
         ;; First XDG root wins even if its file hides a system entry.
         paths (reduce
                (fn [found dir]
                  (let [root (str dir "/applications/")]
-                   (if (and (ec.str/starts-with? dir "/") ((:dir? io) root))
+                   (if (and (clojure.string/starts-with? dir "/") ((:dir? io) root))
                      (reduce (fn [acc path]
-                               (let [id (ec.str/replace (subs path (count root)) "/" "-")]
+                               (let [id (clojure.string/replace (subs path (count root)) "/" "-")]
                                  (if (contains? acc id) acc (assoc acc id path))))
                              found (re-seq #"[^\x00]+" ((:run io) ["fd" "-L" "-HI" "-tf" "-0" "-e" "desktop" "." root])))
                      found)))
@@ -114,7 +114,7 @@
     (vec (sort (vals paths)))))
 
 (defn app-rows [io paths]
-  (let [desktops (set (filter text (ec.str/split (or ((:env io) "XDG_CURRENT_DESKTOP") "") ":")))]
+  (let [desktops (set (filter text (clojure.string/split (or ((:env io) "XDG_CURRENT_DESKTOP") "") ":")))]
     (alphabetical
      (keep (fn [path]
              (let [e (entries ((:read io) path))
@@ -125,8 +125,8 @@
                           (not (listed? desktops (get e "NotShowIn"))))
                  (assoc (row (get e "Name") ["gio" "launch" path])
                         :icon (or (text (get e "Icon")) "application-x-executable")
-                        :row-id (str "app:" (last (ec.str/split path "/")))
-                        :search (ec.str/join " " (keep e ["Exec" "GenericName" "Comment" "Keywords"]))
+                        :row-id (str "app:" (last (clojure.string/split path "/")))
+                        :search (clojure.string/join " " (keep e ["Exec" "GenericName" "Comment" "Keywords"]))
                         :app? true))))
            paths))))
 
@@ -155,9 +155,9 @@
 (defn- project-root [home s]
   (when (text s)
     (let [path (cond (= s "~") home
-                     (ec.str/starts-with? s "~/") (str home (subs s 1))
-                     (ec.str/starts-with? s "/") s)]
-      (when path (ec.str/replace path #"/+$" "")))))
+                     (clojure.string/starts-with? s "~/") (str home (subs s 1))
+                     (clojure.string/starts-with? s "/") s)]
+      (when path (clojure.string/replace path #"/+$" "")))))
 
 (defn- projects [io home]
   (let [env (:env io)
@@ -170,10 +170,10 @@
                               (try (read-string (load source)) (catch _ []))))
         visible (filter (fn [p] (and (not (get (get by-root p) "forgotten")) ((:dir? io) p))) roots)]
     (mapv (fn [p] (row (str (if (get (get by-root p) "pinned") "★ " "")
-                             (last (ec.str/split p "/")))
+                             (last (clojure.string/split p "/")))
                         ["emacsclient" "--no-wait" "--reuse-frame" "--alternate-editor=false" "--" p]))
           (sort-by (fn [p] (let [r (get by-root p)]
-                             [(if (get r "pinned") 0 1) (- 0 (get r "used" 0)) (ec.str/lower-case p)]))
+                             [(if (get r "pinned") 0 1) (- 0 (get r "used" 0)) (clojure.string/lower-case p)]))
                    visible))))
 
 ;; fd --exclude globs, gitignore syntax: a trailing slash matches directories only,
@@ -266,7 +266,7 @@
          :icon icon :state true :warn (not on) :hint (if on "turn off" "turn on")))
 
 (defn- wifi [run]
-  (let [status (ec.str/trim (run (first wifi-commands)))
+  (let [status (clojure.string/trim (run (first wifi-commands)))
         out (run (second wifi-commands))
         order (fn [n] [(- 0 (:signal n)) (:ssid n) (:bssid n)])
         ;; Keep the connected AP even when another AP is stronger.
@@ -307,7 +307,7 @@
           connected (true? (prop "Connected"))
           paired (prop "Paired")
           label (or (text (prop "Alias")) (text (prop "Name")) addr)]
-      (when (and (mac? addr) (ec.str/starts-with? path "/org/bluez/")
+      (when (and (mac? addr) (clojure.string/starts-with? path "/org/bluez/")
                  (or connected (true? paired) (false? paired)))
         (assoc (row label (if (or connected paired)
                             ["bluetoothctl" "--timeout" "25" (if connected "disconnect" "connect") path]
@@ -336,7 +336,7 @@
         (some (fn [port] (when (= (get port "name") (get d "active_port"))
                             (text (get port "description")))) (get d "ports")))
       (when-let [desc (text (get d "description"))]
-        (ec.str/replace desc #" (Analog|Digital) Stereo$" ""))
+        (clojure.string/replace desc #" (Analog|Digital) Stereo$" ""))
       (get d "name")))
 
 (defn- sound-section [run kind]
@@ -344,10 +344,10 @@
         title (if output "Output" "Input")
         section (if output 1 2)
         devices (filter (fn [d] (and (text (get d "name"))
-                                     (not (ec.str/ends-with? (get d "name") ".monitor"))
+                                     (not (clojure.string/ends-with? (get d "name") ".monitor"))
                                      (or output (not (text (get d "monitor_source"))))))
                         (array (run ["pactl" "-f" "json" "list" (str kind "s")])))
-        default (ec.str/trim (run ["pactl" (str "get-default-" kind)]))
+        default (clojure.string/trim (run ["pactl" (str "get-default-" kind)]))
         current (first (filter (fn [d] (= default (get d "name"))) devices))
         muted (get current "mute")
         heading (when current
@@ -360,7 +360,7 @@
     (into (if heading [heading] [])
           (keep (fn [d]
                   (when (not= default (get d "name"))
-                    (assoc (row (str (if current (str "Switch " (ec.str/lower-case title) " to ")
+                    (assoc (row (str (if current (str "Switch " (clojure.string/lower-case title) " to ")
                                          (str title ": ")) (audio-label d))
                                 ["pactl" (str "set-default-" kind) (get d "name")])
                            :icon "󰁔" :hint "switch" :section section))) devices))))
@@ -390,7 +390,7 @@
 (defn- camera-running? [io]
   (let [rdir (or (text ((:env io) "XDG_RUNTIME_DIR")) "/tmp")
         pid-str ((:read io) (str rdir "/cloncher-camera.pid"))
-        pid (when (text pid-str) (try (parse-long (ec.str/trim pid-str)) (catch _ nil)))]
+        pid (when (text pid-str) (try (parse-long (clojure.string/trim pid-str)) (catch _ nil)))]
     (boolean (and (integer? pid) (ec.io.files/dir? (str "/proc/" pid))))))
 
 (defn- stop-camera [running? cam]
@@ -431,7 +431,7 @@
                      :icon "󰖠" :subtitle "drag anywhere · right-click for menu" :section 2)])))))
 
 (defn- format-key [key]
-  (reduce (fn [s [from to]] (ec.str/replace s from to)) key
+  (reduce (fn [s [from to]] (clojure.string/replace s from to)) key
           [["Mod+Shift+Ctrl+Alt+" "✦"] ["Mod+" "❖"] ["Shift+" "⇧"]
            ["Control+" "⌃"] ["Ctrl+" "⌃"] ["Alt+" "⌥"] ["XF86" ""]]))
 
@@ -442,8 +442,8 @@
           action (second (re-find #"^\s*([a-z-]+)" body))
           program (second (re-find #"^\s*spawn\s+\x22([^\x22]+)\x22" body))
           desc (or (text title)
-                   (when program (last (ec.str/split program "/")))
-                   (when action (ec.str/trim (ec.str/replace body #"[-;]" " "))))]
+                   (when program (last (clojure.string/split program "/")))
+                   (when action (clojure.string/trim (clojure.string/replace body #"[-;]" " "))))]
       (when desc
         {:icon "󰌌" :label (str (format-key key) "  " desc) :search key :action nil}))))
 
@@ -454,7 +454,7 @@
                           ["mybinds.kdl" "base-binds.kdl"]))))
 
 (defn- enabled? [s]
-  (contains? #{"on" "true" "enabled"} (ec.str/lower-case (ec.str/trim s))))
+  (contains? #{"on" "true" "enabled"} (clojure.string/lower-case (clojure.string/trim s))))
 
 (defn dnd-row [on]
   (assoc (row (str "Do not disturb: " (if on "On" "Off"))
@@ -462,11 +462,11 @@
          :icon (if on "󰂛" "󰂚") :search "dnd" :status :dnd))
 
 (defn- caffeine? [run]
-  (some (fn [s] (and (ec.str/includes? s "noctalia") (re-find #"\bidle\b.*\bCaffeine\b" s)))
+  (some (fn [s] (and (clojure.string/includes? s "noctalia") (re-find #"\bidle\b.*\bCaffeine\b" s)))
         (lines (run inhibit-command))))
 
 (defn- vpn? [run]
-  (ec.str/starts-with? (ec.str/trim (run vpn-command)) "Connect"))
+  (clojure.string/starts-with? (clojure.string/trim (run vpn-command)) "Connect"))
 
 (defn- connect [run]
   (let [link (fn [label icon menu cmd hint]
@@ -494,7 +494,7 @@
         (let [cast (json ((:run io) [script "casting"]))]
           (when (get cast "casting")
             (assoc (row "Stop casting" [script "stop"]) :icon "󰓛"
-                   :subtitle (ec.str/join " → " (keep text [(get cast "title") (get cast "device")])))))))))
+                   :subtitle (clojure.string/join " → " (keep text [(get cast "title") (get cast "device")])))))))))
 
 (defn- transcription [job]
   (when-let [[_ dir file] (re-matches #"(/.*)/([^/]+)" (or (text (:file job)) ""))]
@@ -502,7 +502,7 @@
                      (when (number? (:progress job)) (str " · " (:progress job) "%")))
                 ["xdg-open" dir])
            :icon "󰔟" :hint "open recording folder"
-           :subtitle (ec.str/join " · " (keep text ["local" (:language job) (:phase job)])))))
+           :subtitle (clojure.string/join " · " (keep text ["local" (:language job) (:phase job)])))))
 
 (defn- live [io bin]
   ;; A missing optional service shouldn't hide the other stop actions.
@@ -513,7 +513,7 @@
         items [(stop-recording status script)
                (stop-camera (and cam (camera-running? io)) cam)
                (try (cast-item io bin) (catch _ nil))
-               (when (= "active" (ec.str/trim (run backup-command)))
+               (when (= "active" (clojure.string/trim (run backup-command)))
                  (assoc (row "Stop backup" [(str bin "menu/sync_status.clj") "backup-stop"])
                         :icon "󰁯" :subtitle "backup running"))
                (when (enabled? (run dnd-command))
@@ -547,7 +547,7 @@
             :subtitle "watcher is active — copy something" :action nil}]
           (conj (mapv (fn [{:keys [id mime preview age]}]
                         (assoc (row (or (text preview) "(empty)") [cb "paste" id])
-                               :icon (if (and (string? mime) (ec.str/starts-with? mime "image/")) "󰋩" "󰨸")
+                               :icon (if (and (string? mime) (clojure.string/starts-with? mime "image/")) "󰋩" "󰨸")
                                :subtitle (or (text age) "")
                                :preview (str "clipboard:" id)
                                :hint "paste"

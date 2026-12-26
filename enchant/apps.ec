@@ -50,13 +50,13 @@
                 (when-not (and (contains? paths path) (every? string? [label icon search]))
                   (throw "Stale application catalog"))
                 {:label label :icon icon :search search :app? true
-                 :row-id (str "app:" (last (ec.str/split path "/")))
+                 :row-id (str "app:" (last (s/split path "/")))
                  :action {:argv ["gio" "launch" path]}})
               (get data "rows"))))
     (catch _ nil)))
 
 (defn icon-path [icon]
-  (str directory "/icons/" (-> (str icon) (ec.str/replace "%" "%25") (ec.str/replace "/" "%2F")) ".json"))
+  (str directory "/icons/" (-> (str icon) (s/replace "%" "%25") (s/replace "/" "%2F")) ".json"))
 
 (defn- refresh-icons [rows]
   ;; A new desktop entry changes the catalog signature immediately, even
